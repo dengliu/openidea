@@ -43,7 +43,7 @@ import { occurrenceSearch } from "@/editor/core/cm/editing";
 import { findExtension } from "@/editor/core/cm/find";
 import { overviewLane } from "@/editor/core/cm/lanes";
 import { LINE_INSET } from "@/editor/core/cm/lineInset";
-import { caretExtension } from "@/editor/core/cm/prefs";
+import { caretExtension, fontZoom as fontZoomField } from "@/editor/core/cm/prefs";
 import { fontExtension, tooltipBounds } from "@/editor/core/cm/setup";
 import { caretStyles, findLocals, findStyles, markWidgetStyles, overviewStyles } from "@/editor/core/cm/theme";
 import { editorPrefs } from "@/platform/editorSettings";
@@ -650,10 +650,12 @@ export function viewerBase(opts: {
   readOnly: boolean;
   lineNumbers?: boolean | "after";
   findBar?: boolean;
+  fontZoom?: number;
 }): Extension[] {
   return [
     opts.lineNumbers === false ? [] : opts.lineNumbers === "after" ? lineNumbersAfter : lineNumbers(),
     viewerEditorLook(),
+    fontZoomField.init(() => opts.fontZoom ?? 0),
     highlightActiveLine(),
     opts.findBar
       ? [findExtension(), keymap.of(defaultKeymap)]

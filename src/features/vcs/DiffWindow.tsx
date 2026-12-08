@@ -26,6 +26,7 @@ import { TitleBar } from "@/workbench/TitleBar";
 import { WindowResizeHandles } from "@/workbench/WindowResizeHandles";
 import { useApplyTheme, windowBackgroundHex } from "@/workbench/theme";
 import { DIFF_KIND, diffInput, diffTitle, openDiff, type DiffData, type DiffSide } from "./diffInput";
+import { DiffFontZoomProvider } from "./diffFontZoom";
 import { saveStagedDocuments } from "./stagedDocument";
 import { refreshNow, useVcs } from "./store";
 import styles from "./common.module.css";
@@ -348,7 +349,9 @@ export function DiffWindow() {
         </div>
       ) : (
         <div className={styles.comparisonWindowBody} inert={closing}>
-          <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+          <DiffFontZoomProvider surfaceKey="diff-window">
+            <DiffEditor key={diffInput(data).key} input={diffInput(data)} />
+          </DiffFontZoomProvider>
         </div>
       )}
       <OverlayHost />

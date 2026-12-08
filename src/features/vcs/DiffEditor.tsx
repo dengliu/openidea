@@ -111,6 +111,7 @@ import { diffAnnotations } from "./diffAnnotations";
 import { setAllInOneDiff } from "./allInOneDiff";
 import { annotationsShown, blameSlot, toggleAnnotations } from "./blame";
 import { diffBlameTarget } from "./diffBlame";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { changedChainNeighbour } from "./diffNavigation";
 import { movedCodeHighlights } from "./movedCode";
 import {
@@ -548,6 +549,13 @@ function TwoPaneDiff({
   const reloadTicket = useRef(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    handleKeyDown: handleFontZoomKeyDown,
+  } = useDiffFontZoomSurface(rootRef, {
+    enabled: !binary,
+  });
   useEmbeddedStagedSave(!!data.embedded, indexDoc, rootRef);
   const viewsRef = useRef<Views | null>(null);
   const staticsRef = useRef(staticsFor);
@@ -824,6 +832,7 @@ function TwoPaneDiff({
         readOnly: !editable,
         findBar: true,
         lineNumbers: viewMode === "split" ? (notes === "left" ? "after" : true) : single,
+        fontZoom: currentDiffSurfaceFontZoom(fontZoomKey),
       }),
       collapseUnchanged ? collapsedDiffLines() : [],
       changedRanges,
@@ -1149,6 +1158,7 @@ function TwoPaneDiff({
     swapped,
     reload,
     viewState,
+    fontZoomKey,
   ]);
 
   useEffect(() => {
@@ -1189,6 +1199,11 @@ function TwoPaneDiff({
   }, [softWrap, wrapSlot, fit]);
 
   useEffect(() => viewsRef.current?.panes?.setSync(opts.syncScroll), [opts.syncScroll]);
+
+  useEffect(() => {
+    const views = viewsRef.current;
+    if (views) applyDiffFontZoom([views.a, views.b], fontZoom);
+  }, [fontZoom, viewsGen]);
 
   // The editor area focuses the tab's host (`[data-editor-focus]`), e.g. after F7 opened the next
   // file: hand that focus on to the diff, so its keymap and Jump to Source apply right away.
@@ -1571,6 +1586,7 @@ function TwoPaneDiff({
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
+    if (handleFontZoomKeyDown(e)) return;
     if (isStrokeOf(e, "find.inFile")) openFind(false);
     else if (isStrokeOf(e, "find.replaceInFile")) openFind(true);
     else if (isStrokeOf(e, "find.next") || isStrokeOf(e, "find.previous")) {

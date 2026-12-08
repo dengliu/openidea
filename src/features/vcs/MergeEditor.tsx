@@ -15,6 +15,7 @@ import { Button, Spinner, SplitGroup, SplitHandle, SplitPanel, T } from "@/ui";
 import { editorService, type EditorInput } from "@/workbench/contributions";
 import { blameSlot, toggleAnnotations } from "./blame";
 import { firstLineOf, languageFor, viewerBase } from "./cm";
+import { applyDiffFontZoom, currentDiffSurfaceFontZoom, useDiffFontZoomSurface } from "./diffFontZoom";
 import { ideaDiffConfig } from "./diffOptions";
 import { confirmDialog } from "./dialogs";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
@@ -119,6 +120,13 @@ export function MergeEditor({ input }: { input: EditorInput }) {
   const accepting = useRef(false);
   const paneId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
+  const {
+    surfaceKey: fontZoomKey,
+    fontZoom,
+    handleKeyDown: handleFontZoomKeyDown,
+  } = useDiffFontZoomSurface(rootRef, {
+    enabled: !binary,
+  });
   const paneRef = useRef<MergeSide | "result">("result");
   const [actionHost] = useState<MergeActionHost>(() => ({
     enabled: () => false,
@@ -190,7 +198,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       resolveAutomatically: (index) => change(index, { type: "auto", side: "base" }),
     };
     const side = (which: MergeSide): Extension[] => [
-      viewerBase({ readOnly: true }),
+      viewerBase({ readOnly: true, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey) }),
       lang,
       blameSlot(),
       EditorView.updateListener.of((u) => {
@@ -209,7 +217,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       doc: start.text,
       parent: resultRef.current,
       extensions: [
-        viewerBase({ readOnly: false }),
+        viewerBase({ readOnly: false, fontZoom: currentDiffSurfaceFontZoom(fontZoomKey) }),
         history(),
         keymap.of(historyKeymap),
         mergeField.init(() => start.changes),
@@ -256,7 +264,11 @@ export function MergeEditor({ input }: { input: EditorInput }) {
       oursView.current = null;
       theirsView.current = null;
     };
-  }, [state, lang, path, actionHost]);
+  }, [state, lang, path, actionHost, fontZoomKey]);
+
+  useEffect(() => {
+    applyDiffFontZoom([oursView.current, resultView.current, theirsView.current], fontZoom);
+  }, [fontZoom]);
 
   /**
    * Puts the caret at a change, brings it into view and focuses the pane: CodeMirror draws the
@@ -582,6 +594,7 @@ export function MergeEditor({ input }: { input: EditorInput }) {
     // ancestor, which must be this editor for the footer and toolbar buttons to keep it the
     // focused merge editor their actions run in.
     tabIndex: -1,
+    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void handleFontZoomKeyDown(e),
     onFocusCapture: (e: React.FocusEvent<HTMLDivElement>) => {
       const target = e.target as Node;
       if (oursRef.current?.contains(target)) paneRef.current = "left";
