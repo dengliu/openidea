@@ -348,6 +348,17 @@ pub fn detect_with_cmake_skipping(
     detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, skip_dir)
 }
 
+/// Detects only CMake configurations (avoiding unrelated language detectors), skipping
+/// subdirectories for which `skip_dir` returns `true`.
+pub fn detect_cmake_skipping(
+    root: &Path,
+    cmake: &ide_core::settings::CMakeSettings,
+    toolchains: &[ide_core::settings::Toolchain],
+    skip_dir: &dyn Fn(&Path) -> bool,
+) -> Vec<RunConfig> {
+    detect::detect_cmake_only(root, cmake, toolchains, skip_dir)
+}
+
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
 /// it had when every profile was detected (`cmake:profile:<n>:…`), renamed to the ids detection
 /// gives them now, so their program arguments, environment and before-launch tasks still apply.
