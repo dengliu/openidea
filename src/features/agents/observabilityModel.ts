@@ -12,10 +12,13 @@ import type {
   ObservabilityScope,
   OtelExportResult,
   SessionObservabilityReport,
+  SubagentParallelismSummary,
+  SubagentUsageSummary,
   TraceSpan,
   TurnUsageSummary,
   WorkspaceObservabilityFilter,
   WorkspaceObservabilityReport,
+  WorkspaceSubagentRoleRow,
 } from "@/bindings";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { editorService } from "@/workbench/contributions";
@@ -25,7 +28,7 @@ import { useMemoryCatalog } from "./memoryModel";
 import { useSkillsCatalog } from "./skillsModel";
 import { useAgents } from "./store";
 
-export type ObservabilityFacet = "mcp" | "skills" | "memory" | "plugins";
+export type ObservabilityFacet = "mcp" | "skills" | "memory" | "plugins" | "subagents";
 
 export interface ObservabilityBackend {
   sessionReport(taskId: string, scope: ObservabilityScope): Promise<SessionObservabilityReport>;
@@ -51,6 +54,7 @@ export interface ProcessAttributionSummary {
   mcpServers: string[];
   skills: string[];
   memoryOps: number;
+  subagentOps: number;
   failures: number;
   turnIndex: number;
 }
@@ -170,14 +174,23 @@ export function summarizeEntriesUsage(entries: readonly AgentEntry[] | null | un
 export function summarizeProcessEntries(entries: readonly AgentEntry[], turnIndex: number): ProcessAttributionSummary {
   let mcpCalls = 0;
   let memoryOps = 0;
+  let subagentOps = 0;
   let failures = 0;
   const servers = new Set<string>();
   const skills = new Set<string>();
 
   for (const entry of entries) {
+    if (entry.type === "subagent") {
+      subagentOps += 1;
+      if (entry.status === "failed") failures += 1;
+      continue;
+    }
     if (entry.type !== "tool") continue;
     if (entry.status === "failed") failures += 1;
     const attr = entry.attribution;
+    if (attr?.category === "subagent" || entry.kind === "think") {
+      subagentOps += 1;
+    }
     const mcpServer = attr?.mcpServer ?? parseMcpFromTitle(entry.title, entry.kind)?.server ?? null;
     if (attr?.category === "mcp" || mcpServer) {
       mcpCalls += 1;
@@ -194,6 +207,7 @@ export function summarizeProcessEntries(entries: readonly AgentEntry[], turnInde
     mcpServers: [...servers],
     skills: [...skills],
     memoryOps,
+    subagentOps,
     failures,
     turnIndex,
   };
@@ -240,6 +254,7 @@ export function deriveLocalSessionReport(
   }
   const calls: LocalCall[] = [];
   const promptSkills: Array<{ turnIndex: number; name: string }> = [];
+  const subagents: SubagentUsageSummary[] = [];
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]!;
@@ -277,6 +292,33 @@ export function deriveLocalSessionReport(
           promptSkills.push({ turnIndex: Math.max(1, turnIndex), name });
         }
       }
+    } else if (entry.type === "subagent") {
+      const tNo = Math.max(1, turnIndex);
+      const startMs = entry.startedMs ?? undefined;
+      const dur =
+        startMs != null && entry.endedMs != null && entry.endedMs >= startMs ? Math.round(entry.endedMs - startMs) : 0;
+      subagents.push({
+        id: entry.id,
+        title: entry.title ?? entry.description ?? "Subagent",
+        description: entry.description ?? undefined,
+        role: entry.role ?? undefined,
+        background: entry.background ?? false,
+        status: entry.status,
+        toolCalls: entry.tools,
+        mcpCalls: 0,
+        builtinCalls: entry.tools,
+        skillUses: 0,
+        memoryOps: 0,
+        failures: entry.status === "failed" ? 1 : 0,
+        startedMs: startMs,
+        endedMs: entry.endedMs ?? undefined,
+        durationMs: dur,
+        turnIndex: tNo,
+        depth: 0,
+        parallelGroupSize: 1,
+      });
+      const turn = turns[tNo - 1];
+      if (turn) turn.subagentCount += 1;
     } else if (entry.type === "tool") {
       const tNo = Math.max(1, turnIndex);
       const attr = entry.attribution;
@@ -694,7 +736,108 @@ export function deriveLocalSessionReport(
       pluginName: c.plugin?.name,
     });
   }
-  waterfall.sort((a, b) => a.offsetMs - b.offsetMs);
+  // Compute sweep-line parallelism metrics and Gantt envelope spans for scoped subagents.
+  const scopedSubagents = subagents.filter((sub) => {
+    if (scope.kind === "turn") return sub.turnIndex === scope.turn;
+    if (scope.kind === "subagent") return sub.id === scope.id || sub.parentId === scope.id;
+    return true;
+  });
+  const subIntervals = scopedSubagents
+    .filter((s) => s.startedMs != null)
+    .map((s) => {
+      const start = s.startedMs!;
+      const end = s.endedMs != null && s.endedMs > start ? s.endedMs : start + Math.max(1, s.durationMs);
+      return { sub: s, start, end };
+    });
+  const sweepEvents: Array<{ t: number; d: number }> = [];
+  for (const iv of subIntervals) {
+    sweepEvents.push({ t: iv.start, d: 1 }, { t: iv.end, d: -1 });
+  }
+  sweepEvents.sort((a, b) => a.t - b.t || a.d - b.d);
+  let activeSub = 0;
+  let maxConcurrent = scopedSubagents.length > 0 ? 1 : 0;
+  for (const ev of sweepEvents) {
+    activeSub += ev.d;
+    if (activeSub > maxConcurrent) maxConcurrent = activeSub;
+  }
+  const sortedIv = [...subIntervals].sort((a, b) => a.start - b.start);
+  let subWallMs = 0;
+  let curS: number | null = null;
+  let curE = 0;
+  for (const iv of sortedIv) {
+    if (curS == null) {
+      curS = iv.start;
+      curE = iv.end;
+    } else if (iv.start <= curE) {
+      curE = Math.max(curE, iv.end);
+    } else {
+      subWallMs += curE - curS;
+      curS = iv.start;
+      curE = iv.end;
+    }
+  }
+  if (curS != null) subWallMs += curE - curS;
+  const subCumulativeMs = scopedSubagents.reduce((s, x) => s + x.durationMs, 0);
+  subWallMs = subIntervals.length === 0 ? subCumulativeMs : Math.min(subCumulativeMs, Math.round(subWallMs));
+  for (const a of subIntervals) {
+    const localEv: Array<{ t: number; d: number }> = [];
+    for (const b of subIntervals) {
+      if (b.start < a.end && b.end > a.start) {
+        localEv.push({ t: Math.max(a.start, b.start), d: 1 }, { t: Math.min(a.end, b.end), d: -1 });
+      }
+    }
+    localEv.sort((x, y) => x.t - y.t || x.d - y.d);
+    let c = 0;
+    let peak = 1;
+    for (const ev of localEv) {
+      c += ev.d;
+      if (c > peak) peak = c;
+    }
+    a.sub.parallelGroupSize = peak;
+    if (peak >= 2) a.sub.background = true;
+  }
+  const subagentParallelism: SubagentParallelismSummary = {
+    total: scopedSubagents.length,
+    running: scopedSubagents.filter((s) => s.status === "running" || s.status === "needsInput").length,
+    background: scopedSubagents.filter((s) => s.background).length,
+    failed: scopedSubagents.filter((s) => s.status === "failed" || s.status === "cancelled").length,
+    maxConcurrent,
+    cumulativeMs: subCumulativeMs,
+    wallMs: subWallMs,
+    savedMs: Math.max(0, subCumulativeMs - subWallMs),
+    speedup:
+      subWallMs > 0 && subCumulativeMs > subWallMs
+        ? Math.round((subCumulativeMs / subWallMs) * 10) / 10
+        : scopedSubagents.length > 0
+          ? 1
+          : 0,
+    coordinationCalls: scoped.filter((c) => c.category === "subagent").length,
+  };
+
+  for (const sub of scopedSubagents) {
+    const off = sub.startedMs != null ? Math.max(0, Math.round(sub.startedMs - baseMs)) : cursor;
+    const suffix = sub.parallelGroupSize >= 2 ? ` (${sub.parallelGroupSize}× parallel)` : sub.background ? " (bg)" : "";
+    const subLabel = ["Subagent:", sub.title + suffix].join(" ");
+    waterfall.push({
+      id: `subagent:${sub.id}`,
+      label: subLabel,
+      kind: "subagent",
+      turnIndex: sub.turnIndex,
+      offsetMs: off,
+      durationMs: Math.max(1, sub.durationMs),
+      waitMs: 0,
+      status:
+        sub.status === "failed" || sub.status === "cancelled"
+          ? "failed"
+          : sub.status === "done"
+            ? "completed"
+            : "running",
+      subagentId: sub.id,
+      depth: sub.depth,
+      toolName: sub.role ?? "subagent",
+    });
+  }
+  waterfall.sort((a, b) => a.offsetMs - b.offsetMs || a.depth - b.depth);
 
   for (const srv of mcpMap.values()) {
     for (const tRow of srv.tools) {
@@ -759,7 +902,8 @@ export function deriveLocalSessionReport(
       cost: task.usage?.cost ?? undefined,
     },
     turns,
-    subagents: [],
+    subagents,
+    subagentParallelism,
     mcpServers,
     builtinTools,
     skills,
@@ -827,6 +971,18 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
       totalMs: number;
     }
   >();
+  const subRoleMap = new Map<
+    string,
+    { runs: number; backgroundRuns: number; failures: number; toolCalls: number; mcpCalls: number; totalMs: number }
+  >();
+  let totalSubagents = 0;
+  let tasksWithSubagents = 0;
+  let backgroundSubagents = 0;
+  let failedSubagents = 0;
+  let peakConcurrent = 0;
+  let subCumulativeMs = 0;
+  let subWallMs = 0;
+  let coordinationCalls = 0;
 
   for (const task of tasks) {
     if (cutoff > 0 && (task.updatedMs ?? 0) < cutoff) continue;
@@ -961,6 +1117,34 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
       prev.totalMs += pl.totalMs;
       pluginMap.set(k, prev);
     }
+
+    if (report.subagents.length > 0) tasksWithSubagents += 1;
+    peakConcurrent = Math.max(peakConcurrent, report.subagentParallelism.maxConcurrent);
+    subCumulativeMs += report.subagentParallelism.cumulativeMs;
+    subWallMs += report.subagentParallelism.wallMs;
+    coordinationCalls += report.subagentParallelism.coordinationCalls;
+    for (const sub of report.subagents) {
+      totalSubagents += 1;
+      if (sub.background) backgroundSubagents += 1;
+      const failed = sub.status === "failed" || sub.status === "cancelled";
+      if (failed) failedSubagents += 1;
+      const roleKey = sub.role?.trim() || sub.title || "subagent";
+      const prev = subRoleMap.get(roleKey) ?? {
+        runs: 0,
+        backgroundRuns: 0,
+        failures: 0,
+        toolCalls: 0,
+        mcpCalls: 0,
+        totalMs: 0,
+      };
+      prev.runs += 1;
+      if (sub.background) prev.backgroundRuns += 1;
+      if (failed) prev.failures += 1;
+      prev.toolCalls += sub.toolCalls;
+      prev.mcpCalls += sub.mcpCalls;
+      prev.totalMs += sub.durationMs;
+      subRoleMap.set(roleKey, prev);
+    }
   }
 
   const minSessions = Math.max(1, filter.deadWeightMinSessions ?? 3);
@@ -1012,6 +1196,18 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     }))
     .sort((a, b) => b.totalCalls - a.totalCalls);
 
+  const subagentRoles: WorkspaceSubagentRoleRow[] = [...subRoleMap.entries()]
+    .map(([role, agg]) => ({
+      role,
+      runs: agg.runs,
+      backgroundRuns: agg.backgroundRuns,
+      failures: agg.failures,
+      toolCalls: agg.toolCalls,
+      mcpCalls: agg.mcpCalls,
+      avgDurationMs: agg.runs > 0 ? Math.round(agg.totalMs / agg.runs) : 0,
+    }))
+    .sort((a, b) => b.runs - a.runs || a.role.localeCompare(b.role));
+
   return {
     range: filter.range,
     kind: filter.kind,
@@ -1030,6 +1226,18 @@ export function deriveLocalWorkspaceReport(filter: WorkspaceObservabilityFilter)
     deadWeight,
     hotspots,
     plugins,
+    subagentEfficiency: {
+      totalSubagents,
+      tasksWithSubagents,
+      backgroundSubagents,
+      failedSubagents,
+      peakConcurrent,
+      cumulativeMs: subCumulativeMs,
+      wallMs: subWallMs,
+      savedMs: Math.max(0, subCumulativeMs - subWallMs),
+      coordinationCalls,
+      roles: subagentRoles,
+    },
     otlpConfigured: false,
   };
 }

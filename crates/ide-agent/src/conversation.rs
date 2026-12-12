@@ -297,6 +297,8 @@ mod tests {
                 started_ms: 10.0,
                 ended_ms: Some(20.0),
                 cancellable: true,
+                role: None,
+                background: None,
             }
         );
         assert_eq!(c.label("child").as_deref(), Some("Explore"));

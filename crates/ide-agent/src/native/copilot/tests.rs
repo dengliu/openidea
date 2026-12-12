@@ -1131,6 +1131,144 @@ fn accumulates_copilot_credits_across_turns_subagents_and_compaction() {
 }
 
 #[test]
+fn translates_copilot_parallel_background_subagents_into_conversation_cards_and_timelines() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+
+    let mut tr = EventTranslator::default();
+    let mut conv = Conversation::default();
+    let apply_all = |conv: &mut Conversation, translated: translate::Translated, now: f64| {
+        for (sess, upd) in translated.updates {
+            let target = (sess != "s1").then_some(sess.as_str());
+            conv.apply(target, &upd, now);
+        }
+    };
+
+    // Launch two parallel background agents via `task` with mode="background".
+    for (call_id, name, role, desc, agent_id, t0) in [
+        ("c1", "rework-pr-9685", "general-purpose", "Rework PR #9685", "agent-0", 1_000.0),
+        ("c2", "fix-slack-snippets", "explore", "Diagnose Snippets filter", "agent-1", 1_050.0),
+    ] {
+        let start = tr.translate(
+            "s1",
+            &json!({
+                "type": "tool.execution_start",
+                "data": {
+                    "toolCallId": call_id,
+                    "toolName": "task",
+                    "arguments": {
+                        "name": name,
+                        "agent_type": role,
+                        "description": desc,
+                        "prompt": format!("Work on {name}"),
+                        "mode": "background"
+                    }
+                }
+            }),
+            None,
+        );
+        apply_all(&mut conv, start, t0);
+
+        // Background task launch completes immediately returning agent_id; subagent MUST stay Running.
+        let launch_done = tr.translate(
+            "s1",
+            &json!({
+                "type": "tool.execution_complete",
+                "data": {
+                    "toolCallId": call_id,
+                    "success": true,
+                    "result": { "content": format!("Agent started in background with ID: {agent_id}") }
+                }
+            }),
+            None,
+        );
+        apply_all(&mut conv, launch_done, t0 + 10.0);
+    }
+
+    // Both cards exist on main timeline, stay Running, and retain role + background metadata.
+    let cards: Vec<&AgentEntry> =
+        conv.main.entries.iter().filter(|e| matches!(e, AgentEntry::Subagent { .. })).collect();
+    assert_eq!(cards.len(), 2);
+    for card in &cards {
+        let AgentEntry::Subagent { status, background, role, prompt, .. } = card else { unreachable!() };
+        assert_eq!(*status, AgentSubagentStatus::Running);
+        assert_eq!(*background, Some(true));
+        assert!(role.is_some());
+        assert!(prompt.as_deref().is_some_and(|p| p.starts_with("Work on ")));
+    }
+
+    // Child tool call carrying `agentId: "agent-0"` routes directly into `s1:task:c1`'s timeline!
+    let child_start = tr.translate(
+        "s1",
+        &json!({
+            "type": "tool.execution_start",
+            "agentId": "agent-0",
+            "data": { "toolCallId": "sub_t1", "toolName": "view", "arguments": { "path": "/repo/lib.rs" } }
+        }),
+        None,
+    );
+    apply_all(&mut conv, child_start, 1_500.0);
+    let child_done = tr.translate(
+        "s1",
+        &json!({
+            "type": "tool.execution_complete",
+            "agentId": "agent-0",
+            "data": { "toolCallId": "sub_t1", "success": true, "result": { "content": "ok" } }
+        }),
+        None,
+    );
+    apply_all(&mut conv, child_done, 2_000.0);
+
+    // Coordination call (`write_agent`) gets clear title and `subagent` attribution.
+    let msg_agent = tr.translate(
+        "s1",
+        &json!({
+            "type": "tool.execution_start",
+            "data": { "toolCallId": "w1", "toolName": "write_agent", "arguments": { "agent_id": "agent-1", "message": "check file_types" } }
+        }),
+        None,
+    );
+    assert_eq!(msg_agent.updates[0].1["title"], "Message agent agent-1");
+    assert_eq!(msg_agent.updates[0].1["_meta"]["openidea"]["attribution"]["category"], "subagent");
+
+    // `subagent.completed` transitions agent-0 to Done; `subagent.failed` transitions agent-1 to Failed.
+    let done0 = tr.translate(
+        "s1",
+        &json!({
+            "type": "subagent.completed",
+            "agentId": "agent-0",
+            "data": { "summary": "PR #9685 reworked" }
+        }),
+        None,
+    );
+    apply_all(&mut conv, done0, 5_000.0);
+    let fail1 = tr.translate(
+        "s1",
+        &json!({
+            "type": "subagent.failed",
+            "agentId": "agent-1",
+            "data": { "error": "rate limited" }
+        }),
+        None,
+    );
+    apply_all(&mut conv, fail1, 4_200.0);
+
+    let saved = conv.saved_subagents();
+    let sub0 = saved.iter().find(|s| s.id == "s1:task:c1").expect("subagent c1 timeline");
+    assert!(sub0.entries.iter().any(|e| matches!(e, AgentEntry::Tool { id, .. } if id == "sub_t1")));
+    let card0 = conv.main.entries.iter().find(|e| matches!(e, AgentEntry::Subagent { id, .. } if id == "s1:task:c1"));
+    assert!(matches!(
+        card0,
+        Some(AgentEntry::Subagent { status: AgentSubagentStatus::Done, reply: Some(r), .. }) if r == "PR #9685 reworked"
+    ));
+    let card1 = conv.main.entries.iter().find(|e| matches!(e, AgentEntry::Subagent { id, .. } if id == "s1:task:c2"));
+    assert!(matches!(
+        card1,
+        Some(AgentEntry::Subagent { status: AgentSubagentStatus::Failed, error: Some(err), .. }) if err == "rate limited"
+    ));
+}
+
+#[test]
 fn available_commands_includes_compact_when_omitted_by_server() {
     let cmds = translate::available_commands(Some(&json!({ "commands": [{ "name": "review" }] })), None);
     assert!(cmds.iter().any(|c| c["name"] == "compact"));

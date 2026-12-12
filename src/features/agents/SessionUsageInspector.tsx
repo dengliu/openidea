@@ -11,6 +11,7 @@ import type {
   AgentMemoryOp,
   AgentPluginEcosystem,
   AgentSkillMode,
+  AgentSubagentStatus,
   AgentTask,
   AttributionConfidence,
   MemoryUsageRow,
@@ -78,6 +79,24 @@ function ecosystemLabel(eco: AgentPluginEcosystem, tx: ReturnType<typeof useTx>)
       return tx("Agent Bundle");
     case "ideCore":
       return tx("IDE Core");
+  }
+}
+
+function subagentStatusChip(
+  status: AgentSubagentStatus,
+  tx: ReturnType<typeof useTx>,
+): { label: string; cls: string | undefined } {
+  switch (status) {
+    case "running":
+      return { label: tx("Running"), cls: styles.chipAccent };
+    case "needsInput":
+      return { label: tx("Needs input"), cls: styles.chipInferred };
+    case "done":
+      return { label: tx("Done"), cls: styles.chipObserved };
+    case "failed":
+      return { label: tx("Failed"), cls: styles.chipError };
+    case "cancelled":
+      return { label: tx("Cancelled"), cls: styles.chipUnused };
   }
 }
 
@@ -387,7 +406,7 @@ export function SessionUsageInspector({
             </div>
           </div>
 
-          {/* 4-Facet Tabs */}
+          {/* 5-Facet Tabs */}
           <div className={styles.tabsBar} role="tablist" aria-label={tx("Observability facets")}>
             {(
               [
@@ -395,6 +414,7 @@ export function SessionUsageInspector({
                 { id: "skills", label: tx("Skills"), badge: `${usedSkills}/${report.skills.length}` },
                 { id: "memory", label: tx("Memory"), badge: String(report.memories.length) },
                 { id: "plugins", label: tx("Plugins"), badge: `${usedPlugins}/${report.plugins.length}` },
+                { id: "subagents", label: tx("Subagents"), badge: String(report.subagentParallelism.total) },
               ] satisfies ReadonlyArray<{ id: ObservabilityFacet; label: string; badge: string }>
             ).map((tab) => (
               <button
@@ -910,6 +930,156 @@ export function SessionUsageInspector({
                 </tbody>
               </table>
             )}
+
+            {ui.facet === "subagents" && (
+              <>
+                {report.subagentParallelism.total > 0 && (
+                  <div className={styles.parallelBanner} data-testid="usage-subagent-parallel-banner">
+                    <span className={styles.parallelBannerMetrics}>
+                      <span className={clsx(styles.chip, styles.chipSubagent)}>
+                        {formatMessage(tx("Peak {peak}× parallel"), {
+                          peak: report.subagentParallelism.maxConcurrent,
+                        })}
+                      </span>
+                      <span>
+                        {formatMessage(tx("{work} work in {wall} wall"), {
+                          work: formatLatencyMs(report.subagentParallelism.cumulativeMs),
+                          wall: formatLatencyMs(report.subagentParallelism.wallMs),
+                        })}
+                      </span>
+                      {report.subagentParallelism.savedMs > 0 && (
+                        <span className={styles.successText}>
+                          {formatMessage(tx("{saved} saved ({speedup}×)"), {
+                            saved: formatLatencyMs(report.subagentParallelism.savedMs),
+                            speedup: (report.subagentParallelism.speedup ?? 1).toFixed(1),
+                          })}
+                        </span>
+                      )}
+                    </span>
+                    {report.subagentParallelism.coordinationCalls > 0 && (
+                      <span>
+                        {formatMessage(tx("{count} coordination calls"), {
+                          count: report.subagentParallelism.coordinationCalls,
+                        })}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <table className={styles.table} data-testid="usage-subagents-table">
+                  <thead>
+                    <tr>
+                      <th>
+                        <T>Subagent</T>
+                      </th>
+                      <th>
+                        <T>Status</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Calls</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>MCP</T>
+                      </th>
+                      <th className={styles.numCell}>
+                        <T>Duration</T>
+                      </th>
+                      <th>
+                        <T>Action</T>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {report.subagents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className={styles.emptyPane}>
+                          <T>No subagents launched in this session.</T>
+                        </td>
+                      </tr>
+                    ) : (
+                      report.subagents
+                        .filter((sub) => {
+                          if (ui.scope.kind === "turn") return sub.turnIndex === ui.scope.turn;
+                          if (ui.scope.kind === "subagent") {
+                            return sub.id === ui.scope.id || sub.parentId === ui.scope.id;
+                          }
+                          return true;
+                        })
+                        .map((sub) => {
+                          const st = subagentStatusChip(sub.status, tx);
+                          return (
+                            <tr key={sub.id}>
+                              <td>
+                                <div
+                                  className={styles.subagentCell}
+                                  style={
+                                    sub.depth > 0 ? { paddingLeft: `${Math.min(sub.depth, 3) * 12}px` } : undefined
+                                  }
+                                >
+                                  <span className={styles.subagentNameRow}>
+                                    <strong>{sub.depth > 0 ? `↳ ${sub.title}` : sub.title}</strong>
+                                    {sub.parallelGroupSize >= 2 ? (
+                                      <span className={clsx(styles.chip, styles.chipSubagent)}>
+                                        {`${sub.parallelGroupSize}×`}
+                                      </span>
+                                    ) : sub.background ? (
+                                      <span className={styles.chip}>
+                                        <T>Background</T>
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  {(sub.role || sub.description) && (
+                                    <span
+                                      className={styles.subagentDesc}
+                                      title={sub.description ?? sub.role ?? undefined}
+                                    >
+                                      {sub.role && sub.role.toLowerCase() !== sub.title.toLowerCase()
+                                        ? sub.description
+                                          ? `${sub.role} · ${sub.description}`
+                                          : sub.role
+                                        : sub.description}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td>
+                                <span className={clsx(styles.chip, st.cls)}>{st.label}</span>
+                              </td>
+                              <td className={styles.numCell}>
+                                {sub.toolCalls}
+                                {sub.failures > 0 && <span className={styles.dangerText}> ({sub.failures})</span>}
+                              </td>
+                              <td className={styles.numCell}>{sub.mcpCalls}</td>
+                              <td className={styles.numCell}>
+                                {sub.durationMs > 0 ? formatLatencyMs(sub.durationMs) : "—"}
+                              </td>
+                              <td>
+                                <span className={styles.subagentActions}>
+                                  <button
+                                    type="button"
+                                    className={styles.inlineAction}
+                                    onClick={() => setScope(task.id, { kind: "subagent", id: sub.id })}
+                                  >
+                                    <T>Inspect</T>
+                                  </button>
+                                  {onOpenSubagent && (
+                                    <button
+                                      type="button"
+                                      className={styles.inlineAction}
+                                      onClick={() => onOpenSubagent(sub.id)}
+                                    >
+                                      <T>Open</T>
+                                    </button>
+                                  )}
+                                </span>
+                              </td>
+                            </tr>
+                          );
+                        })
+                    )}
+                  </tbody>
+                </table>
+              </>
+            )}
           </div>
 
           {/* Chronological Trace Waterfall */}
@@ -1024,7 +1194,10 @@ function WaterfallRow({ span, totalMs, onClick }: { span: TraceSpan; totalMs: nu
       title={span.error ? `${span.label} — ${span.error}` : span.label}
       onClick={onClick}
     >
-      <span className={clsx(styles.wfName, span.depth > 0 && styles.wfNameIndent)}>
+      <span
+        className={clsx(styles.wfName, span.depth > 0 && styles.wfNameIndent)}
+        style={span.depth > 1 ? { paddingLeft: `${Math.min(span.depth, 4) * 10}px` } : undefined}
+      >
         {span.depth > 0 ? `↳ ${span.label}` : span.label}
       </span>
       <span className={styles.wfTrack} aria-hidden>

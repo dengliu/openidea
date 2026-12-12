@@ -188,6 +188,40 @@ const obsEntries: AgentEntry[] = [
     },
   },
   {
+    type: "subagent",
+    id: "sub_pr_9685",
+    title: "rework-pr-9685",
+    description: "Rework PR #9685 web-tab icons",
+    status: "done",
+    error: null,
+    prompt: "Rework PR #9685",
+    reply: "Updated icon API",
+    tools: 4,
+    activity: null,
+    startedMs: 4_000,
+    endedMs: 11_000,
+    cancellable: false,
+    role: "general-purpose",
+    background: true,
+  },
+  {
+    type: "subagent",
+    id: "sub_slack_snippets",
+    title: "fix-slack-snippets",
+    description: "Diagnose Snippets filter",
+    status: "done",
+    error: null,
+    prompt: "Diagnose Snippets filter",
+    reply: "Fixed file_types mapping",
+    tools: 3,
+    activity: null,
+    startedMs: 5_000,
+    endedMs: 10_000,
+    cancellable: false,
+    role: "explore",
+    background: true,
+  },
+  {
     type: "agent",
     text: "Updated readiness probe validation and verified staging pod logs via Kubernetes plugin tools.",
   },
@@ -451,6 +485,37 @@ async function setupHarness(page: import("@playwright/test").Page) {
               activitySharePct: 14.5,
             },
           ],
+          subagentEfficiency: {
+            totalSubagents: 6,
+            tasksWithSubagents: 3,
+            backgroundSubagents: 4,
+            failedSubagents: 1,
+            peakConcurrent: 2,
+            cumulativeMs: 48_000,
+            wallMs: 26_000,
+            savedMs: 22_000,
+            coordinationCalls: 3,
+            roles: [
+              {
+                role: "general-purpose",
+                runs: 4,
+                backgroundRuns: 3,
+                failures: 1,
+                toolCalls: 24,
+                mcpCalls: 8,
+                avgDurationMs: 9_000,
+              },
+              {
+                role: "explore",
+                runs: 2,
+                backgroundRuns: 1,
+                failures: 0,
+                toolCalls: 12,
+                mcpCalls: 2,
+                avgDurationMs: 6_000,
+              },
+            ],
+          },
           otlpConfigured: false,
         };
       };
@@ -521,6 +586,18 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await expect(inspector).toContainText("Kubernetes");
   await expect(inspector).toContainText("GitHub Workflow");
 
+  // Switch to Subagents facet and verify parallel background subagent telemetry & speedup banner
+  await inspector.getByRole("tab", { name: /Subagents/i }).click();
+  await expect(page.getByTestId("usage-subagents-table")).toBeVisible();
+  await expect(page.getByTestId("usage-subagent-parallel-banner")).toContainText("Peak 2× parallel");
+  await expect(inspector).toContainText("rework-pr-9685");
+  await expect(inspector).toContainText("fix-slack-snippets");
+  if (shotDir) {
+    await page.screenshot({ path: `${shotDir}/after-subagents-dark.png`, animations: "disabled" });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await page.screenshot({ path: `${shotDir}/after-subagents-light.png`, animations: "disabled" });
+  }
+
   // Open Level 2 Workspace Agent Observability editor tab via action
   await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
   await page.evaluate(async () => {
@@ -533,6 +610,8 @@ test("session usage inspector and workspace observability render cleanly in Ligh
   await expect(page.getByTestId("dead-weight-panel")).toContainText("linear");
   await expect(page.getByTestId("hotspots-panel")).toContainText("github: get_pr_diff");
   await expect(page.getByTestId("workspace-plugins-panel")).toContainText("Kubernetes");
+  await expect(page.getByTestId("subagent-efficiency-panel")).toContainText("general-purpose");
+  await expect(page.getByTestId("subagent-efficiency-panel")).toContainText("22.0s");
 
   if (shotDir) {
     await page.screenshot({ path: `${shotDir}/after-workspace-light.png`, animations: "disabled" });

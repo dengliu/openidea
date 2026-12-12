@@ -270,11 +270,22 @@ impl Translator {
                 Child { parent: session.to_owned(), last_text: String::new(), background: None, done: false },
             );
             let s = |k: &str| input.get(k).and_then(Value::as_str);
+            let bg = input.get("run_in_background").and_then(Value::as_bool);
+            let mut openidea_meta = serde_json::Map::new();
+            if let Some(r) = s("subagent_type").filter(|v| !v.is_empty()) {
+                openidea_meta.insert("role".into(), json!(r));
+            }
+            if let Some(b) = bg {
+                openidea_meta.insert("background".into(), json!(b));
+            }
             let mut announce = json!({
                 "sessionUpdate": "subagent_update", "sessionId": id,
                 "title": s("subagent_type").unwrap_or("Agent"),
                 "capabilities": { "cancel": {} }, "state": { "state": "running" },
             });
+            if !openidea_meta.is_empty() {
+                announce["_meta"] = json!({ "openidea": openidea_meta });
+            }
             if let Some(d) = s("description") {
                 announce["description"] = json!(d);
             }
@@ -427,8 +438,20 @@ impl Translator {
                 if let Some(task) = msg.get("task_id").and_then(Value::as_str)
                     && let Some(child) = self.children.get_mut(&tool_use)
                 {
-                    child.background = msg.get("is_backgrounded").and_then(Value::as_bool);
-                    self.agent_ids.insert(task.to_owned(), tool_use);
+                    let bg = msg.get("is_backgrounded").and_then(Value::as_bool);
+                    child.background = bg;
+                    let parent = child.parent.clone();
+                    self.agent_ids.insert(task.to_owned(), tool_use.clone());
+                    if let Some(is_bg) = bg {
+                        return vec![Update {
+                            session: parent,
+                            update: json!({
+                                "sessionUpdate": "subagent_update",
+                                "sessionId": tool_use,
+                                "_meta": { "openidea": { "background": is_bg } },
+                            }),
+                        }];
+                    }
                 } else if let Some(t) = self.tools.get(&tool_use).filter(|t| t.emitted) {
                     let update =
                         json!({ "sessionUpdate": "tool_call_update", "toolCallId": tool_use, "status": "in_progress" });

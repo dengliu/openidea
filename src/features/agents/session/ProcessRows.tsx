@@ -98,7 +98,11 @@ export const ProcessRun = memo(function ProcessRun({
       : null;
   const summaryLabel = durationLabel ? `${durationLabel} · ${parts.join(" · ")}` : parts.join(" · ");
   const hasTelemetryChips =
-    attrSummary.mcpCalls > 0 || attrSummary.skills.length > 0 || attrSummary.memoryOps > 0 || attrSummary.failures > 0;
+    attrSummary.mcpCalls > 0 ||
+    attrSummary.skills.length > 0 ||
+    attrSummary.memoryOps > 0 ||
+    attrSummary.subagentOps > 0 ||
+    attrSummary.failures > 0;
   const showTraceBtn = !working && !!onInspectTurn && tools.length > 0;
   return (
     <Fold
@@ -133,6 +137,13 @@ export const ProcessRun = memo(function ProcessRun({
                 </span>
               ))}
               {attrSummary.memoryOps > 0 && <span className={obsStyles.chip}>{attrSummary.memoryOps} mem</span>}
+              {attrSummary.subagentOps > 0 && (
+                <span className={clsx(obsStyles.chip, obsStyles.chipSubagent)}>
+                  {attrSummary.subagentOps === 1
+                    ? tx("1 subagent")
+                    : tx("{count} subagents").replace("{count}", String(attrSummary.subagentOps))}
+                </span>
+              )}
               {attrSummary.failures > 0 && (
                 <span className={clsx(obsStyles.chip, obsStyles.chipError)}>{attrSummary.failures} fail</span>
               )}

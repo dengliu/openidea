@@ -350,6 +350,28 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
           activitySharePct: 17.4,
         },
       ],
+      subagentEfficiency: {
+        totalSubagents: 4,
+        tasksWithSubagents: 2,
+        backgroundSubagents: 3,
+        failedSubagents: 1,
+        peakConcurrent: 2,
+        cumulativeMs: 48_000,
+        wallMs: 26_000,
+        savedMs: 22_000,
+        coordinationCalls: 3,
+        roles: [
+          {
+            role: "general-purpose",
+            runs: 3,
+            backgroundRuns: 2,
+            failures: 1,
+            toolCalls: 18,
+            mcpCalls: 6,
+            avgDurationMs: 12_000,
+          },
+        ],
+      },
       otlpConfigured: false,
     };
     const backend: ObservabilityBackend = {
@@ -365,5 +387,76 @@ describe("SessionUsageInspector & WorkspaceObservabilityEditor", () => {
     expect(screen.getByText("linear")).toBeTruthy();
     expect(screen.getByText("github: get_pr_diff")).toBeTruthy();
     expect(screen.getByText("Kubernetes")).toBeTruthy();
+    const subPanel = screen.getByTestId("subagent-efficiency-panel");
+    expect(subPanel).toHaveTextContent("general-purpose");
+    expect(subPanel).toHaveTextContent("2×");
+    expect(subPanel).toHaveTextContent("22.0s");
+  });
+
+  it("derives parallel subagent concurrency and renders the Subagents facet in SessionUsageInspector", async () => {
+    const entriesWithSubagents: AgentEntry[] = [
+      ...sampleEntries,
+      {
+        type: "subagent",
+        id: "sub_pr",
+        title: "rework-pr-9685",
+        description: "Rework PR #9685",
+        status: "done",
+        error: null,
+        prompt: "Rework PR #9685",
+        reply: "Done",
+        tools: 5,
+        activity: null,
+        startedMs: 2_000,
+        endedMs: 8_000,
+        cancellable: false,
+        role: "general-purpose",
+        background: true,
+      },
+      {
+        type: "subagent",
+        id: "sub_slack",
+        title: "fix-slack-snippets",
+        description: "Diagnose Snippets filter",
+        status: "done",
+        error: null,
+        prompt: "Diagnose Snippets filter",
+        reply: "Fixed",
+        tools: 3,
+        activity: null,
+        startedMs: 3_000,
+        endedMs: 7_000,
+        cancellable: false,
+        role: "explore",
+        background: true,
+      },
+    ];
+    const report = deriveLocalSessionReport(sampleTask, entriesWithSubagents, { kind: "session" });
+    expect(report.subagentParallelism.total).toBe(2);
+    expect(report.subagentParallelism.maxConcurrent).toBe(2);
+    expect(report.subagentParallelism.savedMs).toBe(4_000);
+    expect(report.waterfall.some((s) => s.id === "subagent:sub_pr")).toBe(true);
+
+    const backend: ObservabilityBackend = {
+      sessionReport: vi.fn().mockResolvedValue(report),
+      workspaceReport: vi.fn(),
+      exportOtel: vi.fn(),
+    };
+    const onOpenSubagent = vi.fn();
+    render(
+      <SessionUsageInspector
+        task={sampleTask}
+        entries={entriesWithSubagents}
+        entriesRevision={1}
+        onOpenSubagent={onOpenSubagent}
+        backend={backend}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId("usage-mcp-table")).toBeTruthy());
+    fireEvent.click(screen.getByRole("tab", { name: /Subagents/i }));
+    await waitFor(() => expect(screen.getByTestId("usage-subagents-table")).toBeTruthy());
+    expect(screen.getByTestId("usage-subagent-parallel-banner")).toHaveTextContent("Peak 2× parallel");
+    expect(screen.getByText("rework-pr-9685")).toBeTruthy();
+    expect(screen.getByText("fix-slack-snippets")).toBeTruthy();
   });
 });

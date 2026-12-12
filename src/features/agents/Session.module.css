@@ -222,6 +222,10 @@
   flex-direction: column;
   font-size: var(--agent-fs-ui, var(--fs-ui));
 }
+/* Keep right-aligned row controls (e.g. Trace button) clear of the floating turn rail (+N badge). */
+.streamArea[data-has-turn-rail] .stream {
+  padding-right: calc(var(--space-4) + var(--space-3));
+}
 /* Room below the end that keeps the reader's place when the content above it gets shorter
    (`Stream`). Not padding: a flex item is never shorter than its padding, so room taller than
    the view would make the stream taller than its area. */

@@ -283,12 +283,14 @@ impl Timeline {
                     started_ms: now,
                     ended_ms: None,
                     cancellable: false,
+                    role: None,
+                    background: None,
                 });
                 self.cards.insert(id.to_owned(), i);
                 i
             }
         };
-        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, .. } =
+        let AgentEntry::Subagent { title, description, status, error, ended_ms, cancellable, role, background, .. } =
             &mut self.entries[index]
         else {
             return (index, false);
@@ -302,6 +304,14 @@ impl Timeline {
         }
         if let Some(v) = update.get("capabilities") {
             *cancellable = v.get("cancel").is_some_and(Value::is_object);
+        }
+        if let Some(meta) = update.pointer("/_meta/openidea") {
+            if let Some(r) = meta.get("role").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                *role = Some(r.to_owned());
+            }
+            if let Some(bg) = meta.get("background").and_then(Value::as_bool) {
+                *background = Some(bg);
+            }
         }
         let mut stopped = false;
         if let Some((next, message)) = update.get("state").and_then(subagent_status) {

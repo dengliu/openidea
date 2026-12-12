@@ -909,6 +909,12 @@ pub enum AgentEntry {
         ended_ms: Option<f64>,
         /// Whether it can be stopped on its own.
         cancellable: bool,
+        /// Subagent role/type (e.g. `general-purpose`, `explore`, `code-review`) when reported.
+        #[serde(default)]
+        role: Option<String>,
+        /// Whether the subagent was launched in background mode (running concurrently with the parent).
+        #[serde(default)]
+        background: Option<bool>,
     },
     /// A message between sessions in a subagent's conversation: its task (`incoming`) or its report.
     Message {

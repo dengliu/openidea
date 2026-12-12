@@ -261,7 +261,9 @@
   max-width: 150px;
 }
 
-.numCell {
+.numCell,
+.table th.numCell,
+.table td.numCell {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -419,7 +421,7 @@
   background: var(--danger);
 }
 .swatchSub {
-  background: var(--info);
+  background: color-mix(in srgb, var(--accent) 58%, var(--danger));
 }
 
 .wfRows {
@@ -501,6 +503,89 @@
   background: color-mix(in srgb, var(--warning) 8%, var(--bg-app));
   color: var(--fg-secondary);
   font-size: 11px;
+}
+
+.parallelBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-app));
+  color: var(--fg-secondary);
+  font-size: 11px;
+}
+
+.parallelBannerMetrics {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  flex-wrap: wrap;
+}
+
+.chipSubagent {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--danger));
+  background: color-mix(in srgb, color-mix(in srgb, var(--accent) 58%, var(--danger)) 12%, transparent);
+  color: color-mix(in srgb, var(--accent) 58%, var(--danger));
+}
+
+.subagentCell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.subagentNameRow {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
+.subagentDesc {
+  color: var(--fg-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 165px;
+}
+
+.subagentActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.subagentEfficiencyStrip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  font-size: var(--fs-small);
+}
+
+.subagentStat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+}
+
+.subagentStatLabel {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.subagentStatVal {
+  font-weight: 600;
+  color: var(--fg-strong);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Level 2: Workspace Agent Observability Editor Tab */

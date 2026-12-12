@@ -548,6 +548,116 @@ export function WorkspaceObservabilityEditor({
                 </tbody>
               </table>
             </section>
+
+            {/* Subagent & Parallel Execution Efficiency */}
+            <section className={clsx(styles.panelCard, styles.panelCardFull)} data-testid="subagent-efficiency-panel">
+              <div className={styles.panelHead}>
+                <span>
+                  <T>Subagent &amp; Parallel Execution</T>
+                </span>
+                <span className={styles.panelSub}>
+                  <T>Concurrency, background runs &amp; wall-clock time saved across tasks</T>
+                </span>
+              </div>
+              {report.subagentEfficiency.totalSubagents > 0 && (
+                <div className={styles.subagentEfficiencyStrip}>
+                  <span className={styles.subagentStat}>
+                    <span className={styles.subagentStatLabel}>
+                      <T>Spawned</T>
+                    </span>
+                    <span className={styles.subagentStatVal}>
+                      {report.subagentEfficiency.totalSubagents} ({report.subagentEfficiency.backgroundSubagents}{" "}
+                      <T>background</T>)
+                    </span>
+                  </span>
+                  <span className={styles.subagentStat}>
+                    <span className={styles.subagentStatLabel}>
+                      <T>Peak Concurrency</T>
+                    </span>
+                    <span className={styles.subagentStatVal}>{`${report.subagentEfficiency.peakConcurrent}×`}</span>
+                  </span>
+                  <span className={styles.subagentStat}>
+                    <span className={styles.subagentStatLabel}>
+                      <T>Wall Time Saved</T>
+                    </span>
+                    <span className={clsx(styles.subagentStatVal, styles.successText)}>
+                      {formatLatencyMs(report.subagentEfficiency.savedMs)}
+                    </span>
+                  </span>
+                  <span className={styles.subagentStat}>
+                    <span className={styles.subagentStatLabel}>
+                      <T>Failures</T>
+                    </span>
+                    <span
+                      className={clsx(
+                        styles.subagentStatVal,
+                        report.subagentEfficiency.failedSubagents > 0 && styles.dangerText,
+                      )}
+                    >
+                      {report.subagentEfficiency.failedSubagents}
+                    </span>
+                  </span>
+                  {report.subagentEfficiency.coordinationCalls > 0 && (
+                    <span className={styles.subagentStat}>
+                      <span className={styles.subagentStatLabel}>
+                        <T>Coordination</T>
+                      </span>
+                      <span className={styles.subagentStatVal}>{report.subagentEfficiency.coordinationCalls}</span>
+                    </span>
+                  )}
+                </div>
+              )}
+              <table className={styles.table}>
+                <thead>
+                  <tr>
+                    <th>
+                      <T>Subagent Role</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>Runs</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>Background</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>Tool Calls</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>MCP</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>Errors</T>
+                    </th>
+                    <th className={styles.numCell}>
+                      <T>Avg Duration</T>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {report.subagentEfficiency.roles.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className={styles.emptyPane}>
+                        <T>No subagent runs recorded across tasks in this window.</T>
+                      </td>
+                    </tr>
+                  ) : (
+                    report.subagentEfficiency.roles.map((r) => (
+                      <tr key={r.role}>
+                        <td>
+                          <strong>{r.role}</strong>
+                        </td>
+                        <td className={styles.numCell}>{r.runs}</td>
+                        <td className={styles.numCell}>{r.backgroundRuns}</td>
+                        <td className={styles.numCell}>{r.toolCalls}</td>
+                        <td className={styles.numCell}>{r.mcpCalls}</td>
+                        <td className={clsx(styles.numCell, r.failures > 0 && styles.dangerText)}>{r.failures}</td>
+                        <td className={styles.numCell}>{formatLatencyMs(r.avgDurationMs)}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </section>
           </div>
         </div>
       ) : null}

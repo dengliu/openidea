@@ -296,17 +296,56 @@ pub struct TurnUsageSummary {
     pub removed_lines: u32,
 }
 
-/// Subagent summary in the scope selector.
+/// Subagent summary for the Level 1 scope selector, Subagents facet, and Gantt waterfall.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubagentUsageSummary {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub parent_id: Option<String>,
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub role: Option<String>,
+    pub background: bool,
     pub status: AgentSubagentStatus,
     pub tool_calls: u32,
+    pub mcp_calls: u32,
+    pub builtin_calls: u32,
+    pub skill_uses: u32,
+    pub memory_ops: u32,
     pub failures: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub started_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub ended_ms: Option<f64>,
     pub duration_ms: u64,
     pub turn_index: u32,
+    pub depth: u32,
+    /// Peak concurrent subagents overlapping with this subagent (`1` = solo, `>= 2` = parallel).
+    pub parallel_group_size: u32,
+}
+
+/// Parallelism and coordination summary across scoped subagents.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentParallelismSummary {
+    pub total: u32,
+    pub running: u32,
+    pub background: u32,
+    pub failed: u32,
+    pub max_concurrent: u32,
+    pub cumulative_ms: u64,
+    pub wall_ms: u64,
+    pub saved_ms: u64,
+    pub speedup: f64,
+    pub coordination_calls: u32,
 }
 
 /// Top-level KPI counters for the selected scope.
@@ -352,6 +391,7 @@ pub struct SessionObservabilityReport {
     pub kpis: SessionObservabilityKpis,
     pub turns: Vec<TurnUsageSummary>,
     pub subagents: Vec<SubagentUsageSummary>,
+    pub subagent_parallelism: SubagentParallelismSummary,
     pub mcp_servers: Vec<McpServerUsage>,
     pub builtin_tools: Vec<ToolUsageRow>,
     pub skills: Vec<SkillUsageRow>,
@@ -452,6 +492,35 @@ pub struct WorkspacePluginImpact {
     pub activity_share_pct: f64,
 }
 
+/// Per-role subagent rollup in the Level 2 Workspace Agent Observability tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSubagentRoleRow {
+    pub role: String,
+    pub runs: u32,
+    pub background_runs: u32,
+    pub failures: u32,
+    pub tool_calls: u32,
+    pub mcp_calls: u32,
+    pub avg_duration_ms: u32,
+}
+
+/// Cross-task parallel subagent efficiency summary for the Level 2 Workspace tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSubagentEfficiency {
+    pub total_subagents: u32,
+    pub tasks_with_subagents: u32,
+    pub background_subagents: u32,
+    pub failed_subagents: u32,
+    pub peak_concurrent: u32,
+    pub cumulative_ms: u64,
+    pub wall_ms: u64,
+    pub saved_ms: u64,
+    pub coordination_calls: u32,
+    pub roles: Vec<WorkspaceSubagentRoleRow>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceObservabilityReport {
@@ -472,6 +541,7 @@ pub struct WorkspaceObservabilityReport {
     pub dead_weight: Vec<DeadWeightAsset>,
     pub hotspots: Vec<ToolHotspot>,
     pub plugins: Vec<WorkspacePluginImpact>,
+    pub subagent_efficiency: WorkspaceSubagentEfficiency,
     pub otlp_configured: bool,
 }
 
@@ -568,6 +638,18 @@ pub struct IndexedPluginSummary {
     pub attached_skills: u32,
 }
 
+/// Compact per-subagent metrics stored in the workspace observability index.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedSubagentSummary {
+    pub role: String,
+    pub background: bool,
+    pub failed: bool,
+    pub tool_calls: u32,
+    pub mcp_calls: u32,
+    pub duration_ms: u64,
+}
+
 /// Compact local JSONL index entry persisted per task under `<store_dir>/observability-index.jsonl`
 /// and consumed by [`build_workspace_report_from_records`] to avoid re-scanning unchanged tasks.
 /// Keyed on both `updated_ms` and `catalog_fingerprint` so catalog edits invalidate cached rows.
@@ -596,6 +678,16 @@ pub struct ObservabilityIndexRecord {
     pub skills: Vec<IndexedSkillSummary>,
     #[serde(default)]
     pub plugins: Vec<IndexedPluginSummary>,
+    #[serde(default)]
+    pub subagents: Vec<IndexedSubagentSummary>,
+    #[serde(default)]
+    pub subagent_wall_ms: u64,
+    #[serde(default)]
+    pub subagent_cumulative_ms: u64,
+    #[serde(default)]
+    pub max_concurrent_subagents: u32,
+    #[serde(default)]
+    pub coordination_calls: u32,
 }
 
 /// Computes a deterministic BLAKE3 fingerprint of a task's provider and per-task MCP/skill
@@ -624,7 +716,7 @@ pub fn task_overrides_fingerprint(task: &AgentTask) -> String {
 /// invalidate whenever workspace assets are added, removed, or toggled.
 pub fn catalog_fingerprint(catalog: &ObservabilityCatalog) -> String {
     let mut h = blake3::Hasher::new();
-    h.update(b"openidea-obs-catalog-v3\0");
+    h.update(b"openidea-obs-catalog-v4\0");
     h.update(&[u8::from(catalog.ide_mcp_enabled)]);
     h.update(&catalog.ide_mcp_tool_count.to_le_bytes());
 
@@ -802,6 +894,22 @@ pub fn index_record_of(
                 attached_skills: p.attached_skills,
             })
             .collect(),
+        subagents: report
+            .subagents
+            .iter()
+            .map(|s| IndexedSubagentSummary {
+                role: s.role.clone().unwrap_or_else(|| s.title.clone()),
+                background: s.background,
+                failed: matches!(s.status, AgentSubagentStatus::Failed | AgentSubagentStatus::Cancelled),
+                tool_calls: s.tool_calls,
+                mcp_calls: s.mcp_calls,
+                duration_ms: s.duration_ms,
+            })
+            .collect(),
+        subagent_wall_ms: report.subagent_parallelism.wall_ms,
+        subagent_cumulative_ms: report.subagent_parallelism.cumulative_ms,
+        max_concurrent_subagents: report.subagent_parallelism.max_concurrent,
+        coordination_calls: report.subagent_parallelism.coordination_calls,
     }
 }
 
@@ -1136,18 +1244,42 @@ pub fn build_session_report(
                     }
                 }
             }
-            AgentEntry::Subagent { id, title, description, status, tools, started_ms, ended_ms, .. } => {
+            AgentEntry::Subagent {
+                id,
+                title,
+                description,
+                status,
+                tools,
+                started_ms,
+                ended_ms,
+                role,
+                background,
+                ..
+            } => {
                 let turn_no = current_turn.max(1);
                 subagent_turn.insert(id.clone(), turn_no);
                 let dur = ended_ms.filter(|e| *e >= *started_ms).map(|e| (e - *started_ms).round() as u64).unwrap_or(0);
+                let title_str = title.clone().or_else(|| description.clone()).unwrap_or_else(|| "Subagent".into());
                 subagent_cards.push(SubagentUsageSummary {
                     id: id.clone(),
-                    title: title.clone().or_else(|| description.clone()).unwrap_or_else(|| "Subagent".into()),
+                    parent_id: None,
+                    title: title_str,
+                    description: description.clone(),
+                    role: role.clone(),
+                    background: background.unwrap_or(false),
                     status: *status,
                     tool_calls: *tools,
+                    mcp_calls: 0,
+                    builtin_calls: 0,
+                    skill_uses: 0,
+                    memory_ops: 0,
                     failures: 0,
+                    started_ms: Some(*started_ms),
+                    ended_ms: *ended_ms,
                     duration_ms: dur,
                     turn_index: turn_no,
+                    depth: 0,
+                    parallel_group_size: 1,
                 });
                 if let Some(turn) = turns_meta.get_mut(turn_no.saturating_sub(1) as usize) {
                     turn.subagent_count += 1;
@@ -1200,65 +1332,119 @@ pub fn build_session_report(
     }
 
     // 3. Resolve nested subagent parent links and cards, then collect tool calls inside all subagents.
+    struct NestedCard {
+        id: String,
+        parent_id: String,
+        title: String,
+        description: Option<String>,
+        role: Option<String>,
+        background: bool,
+        status: AgentSubagentStatus,
+        tools: u32,
+        started_ms: f64,
+        ended_ms: Option<f64>,
+        duration_ms: u64,
+    }
     let mut subagent_parent: HashMap<String, String> = HashMap::new();
-    let mut nested_cards: Vec<(String, String, AgentSubagentStatus, u32, u64)> = Vec::new();
+    let mut nested_cards: Vec<NestedCard> = Vec::new();
     for (sub_id, parent, sub_entries) in &snapshot.subagents {
         if let Some(p) = parent {
             subagent_parent.insert(sub_id.clone(), p.clone());
         }
         for entry in sub_entries {
-            if let AgentEntry::Subagent { id, title, description, status, tools, started_ms, ended_ms, .. } = entry {
+            if let AgentEntry::Subagent {
+                id,
+                title,
+                description,
+                status,
+                tools,
+                started_ms,
+                ended_ms,
+                role,
+                background,
+                ..
+            } = entry
+            {
                 subagent_parent.entry(id.clone()).or_insert_with(|| sub_id.clone());
                 let dur = ended_ms.filter(|e| *e >= *started_ms).map(|e| (e - *started_ms).round() as u64).unwrap_or(0);
-                nested_cards.push((
-                    id.clone(),
-                    title.clone().or_else(|| description.clone()).unwrap_or_else(|| "Subagent".into()),
-                    *status,
-                    *tools,
-                    dur,
-                ));
+                nested_cards.push(NestedCard {
+                    id: id.clone(),
+                    parent_id: sub_id.clone(),
+                    title: title.clone().or_else(|| description.clone()).unwrap_or_else(|| "Subagent".into()),
+                    description: description.clone(),
+                    role: role.clone(),
+                    background: background.unwrap_or(false),
+                    status: *status,
+                    tools: *tools,
+                    started_ms: *started_ms,
+                    ended_ms: *ended_ms,
+                    duration_ms: dur,
+                });
             }
         }
     }
-    let resolve_subagent_turn = |sub_id: &str| -> Option<u32> {
+    let resolve_subagent_turn_and_depth = |sub_id: &str| -> Option<(u32, u32)> {
         let mut cur = sub_id;
+        let mut depth = 0u32;
         let mut seen = BTreeSet::new();
         while seen.insert(cur) {
             if let Some(&t) = subagent_turn.get(cur) {
-                return Some(t);
+                return Some((t, depth));
             }
             if let Some(p) = subagent_parent.get(cur) {
                 cur = p.as_str();
+                depth += 1;
             } else {
                 break;
             }
         }
         None
     };
-    for (id, title, status, tools, duration_ms) in nested_cards {
-        let Some(turn_no) = resolve_subagent_turn(&id) else {
+    for nc in nested_cards {
+        let Some((turn_no, depth)) = resolve_subagent_turn_and_depth(&nc.id) else {
             // Ancestor card was dropped during rollback: do not attribute orphaned subagent to a retained turn.
             continue;
         };
-        if !subagent_cards.iter().any(|c| c.id == id) {
+        if !subagent_cards.iter().any(|c| c.id == nc.id) {
             subagent_cards.push(SubagentUsageSummary {
-                id,
-                title,
-                status,
-                tool_calls: tools,
+                id: nc.id,
+                parent_id: Some(nc.parent_id),
+                title: nc.title,
+                description: nc.description,
+                role: nc.role,
+                background: nc.background,
+                status: nc.status,
+                tool_calls: nc.tools,
+                mcp_calls: 0,
+                builtin_calls: 0,
+                skill_uses: 0,
+                memory_ops: 0,
                 failures: 0,
-                duration_ms,
+                started_ms: Some(nc.started_ms),
+                ended_ms: nc.ended_ms,
+                duration_ms: nc.duration_ms,
                 turn_index: turn_no,
+                depth,
+                parallel_group_size: 1,
             });
+            if let Some(turn) = turns_meta.get_mut(turn_no.saturating_sub(1) as usize) {
+                turn.subagent_count += 1;
+            }
         }
     }
 
     for (sub_id, _parent, sub_entries) in &snapshot.subagents {
-        let Some(turn_no) = resolve_subagent_turn(sub_id) else {
+        let Some((turn_no, _depth)) = resolve_subagent_turn_and_depth(sub_id) else {
             continue;
         };
         let mut sub_calls = 0u32;
+        let mut sub_mcp = 0u32;
+        let mut sub_builtin = 0u32;
+        let mut sub_skills = 0u32;
+        let mut sub_mem = 0u32;
         let mut sub_fails = 0u32;
+        let mut min_start: Option<f64> = None;
+        let mut max_end: Option<f64> = None;
         for (idx, entry) in sub_entries.iter().enumerate() {
             if let AgentEntry::Tool {
                 id,
@@ -1276,6 +1462,12 @@ pub fn build_session_report(
                 sub_calls += 1;
                 if *status == AgentToolStatus::Failed {
                     sub_fails += 1;
+                }
+                if let Some(s) = *started_ms {
+                    min_start = Some(min_start.map_or(s, |cur| cur.min(s)));
+                }
+                if let Some(e) = *ended_ms {
+                    max_end = Some(max_end.map_or(e, |cur| cur.max(e)));
                 }
                 let call = normalize_tool_call(
                     turn_no,
@@ -1297,12 +1489,34 @@ pub fn build_session_report(
                     &skill_by_name,
                     &memory_by_path,
                 );
+                if call.attribution.category == AgentToolCategory::Mcp {
+                    sub_mcp += 1;
+                } else {
+                    sub_builtin += 1;
+                }
+                if call.attribution.skill_name.is_some() {
+                    sub_skills += 1;
+                }
+                if call.attribution.memory_entry_id.is_some() {
+                    sub_mem += 1;
+                }
                 all_calls.push(call);
             }
         }
         if let Some(card) = subagent_cards.iter_mut().find(|c| &c.id == sub_id) {
             card.tool_calls = card.tool_calls.max(sub_calls);
+            card.mcp_calls = sub_mcp;
+            card.builtin_calls = sub_builtin;
+            card.skill_uses = sub_skills;
+            card.memory_ops = sub_mem;
             card.failures = sub_fails;
+            if card.duration_ms == 0
+                && let (Some(a), Some(b)) = (min_start, max_end)
+                && b >= a
+            {
+                card.duration_ms = (b - a).round() as u64;
+                card.ended_ms = card.ended_ms.or(Some(b));
+            }
         }
     }
 
@@ -1906,7 +2120,12 @@ pub fn build_session_report(
         b_tot.cmp(&a_tot).then_with(|| a.name.cmp(&b.name))
     });
 
-    // 11. Build chronological Trace Waterfall for the selected scope.
+    // 10b. Compute sweep-line subagent parallelism & coordination metrics for the selected scope.
+    let coordination_calls =
+        scoped_calls.iter().filter(|c| c.attribution.category == AgentToolCategory::Subagent).count() as u32;
+    let subagent_parallelism = compute_subagent_parallelism(&mut subagent_cards, &scope, coordination_calls);
+
+    // 11. Build chronological Trace Waterfall for the selected scope (with parallel Gantt subagent lanes).
     let waterfall = build_waterfall(&scoped_calls, &turns_meta, &subagent_cards, &scope);
 
     // 12. Compute top-level KPIs.
@@ -1982,6 +2201,7 @@ pub fn build_session_report(
         kpis,
         turns: turns_meta,
         subagents: subagent_cards,
+        subagent_parallelism,
         mcp_servers,
         builtin_tools,
         skills,
@@ -1989,6 +2209,136 @@ pub fn build_session_report(
         plugins,
         waterfall,
         server_verified_ide_mcp_calls,
+    }
+}
+
+/// Computes sweep-line peak concurrency, wall-clock union, speedup factor, and per-subagent
+/// `parallel_group_size` across all subagents matching `scope`.
+fn compute_subagent_parallelism(
+    subagents: &mut [SubagentUsageSummary],
+    scope: &ObservabilityScope,
+    coordination_calls: u32,
+) -> SubagentParallelismSummary {
+    let in_scope = |s: &SubagentUsageSummary| match scope {
+        ObservabilityScope::Session => true,
+        ObservabilityScope::Turn { turn } => s.turn_index == *turn,
+        ObservabilityScope::Subagent { id } => s.id == *id || s.parent_id.as_deref() == Some(id.as_str()),
+    };
+
+    // Collect intervals for all scoped subagents.
+    let mut intervals: Vec<(usize, f64, f64)> = Vec::new();
+    let mut total = 0u32;
+    let mut running = 0u32;
+    let mut failed = 0u32;
+    let mut cumulative_ms = 0u64;
+    for (idx, sub) in subagents.iter().enumerate() {
+        if !in_scope(sub) {
+            continue;
+        }
+        total += 1;
+        if matches!(sub.status, AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput) {
+            running += 1;
+        }
+        if matches!(sub.status, AgentSubagentStatus::Failed | AgentSubagentStatus::Cancelled) {
+            failed += 1;
+        }
+        cumulative_ms = cumulative_ms.saturating_add(sub.duration_ms);
+        if let Some(start) = sub.started_ms {
+            let end = sub.ended_ms.filter(|&e| e > start).unwrap_or(start + (sub.duration_ms.max(1) as f64));
+            if end > start {
+                intervals.push((idx, start, end));
+            }
+        }
+    }
+
+    // Sweep-line for peak concurrency (`-1` before `+1` at equal timestamps so sequential calls don't overlap).
+    let mut events: Vec<(f64, i32)> = Vec::with_capacity(intervals.len() * 2);
+    for &(_, s, e) in &intervals {
+        events.push((s, 1));
+        events.push((e, -1));
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut active = 0i32;
+    let mut max_concurrent = if total > 0 { 1u32 } else { 0u32 };
+    for (_, delta) in events {
+        active += delta;
+        if active > 0 {
+            max_concurrent = max_concurrent.max(active as u32);
+        }
+    }
+
+    // Interval union for wall-clock duration covered by subagents.
+    intervals.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut wall_f64 = 0.0f64;
+    let mut cur_s: Option<f64> = None;
+    let mut cur_e = 0.0f64;
+    for &(_, s, e) in &intervals {
+        match cur_s {
+            None => {
+                cur_s = Some(s);
+                cur_e = e;
+            }
+            Some(cs) if s <= cur_e => {
+                cur_e = cur_e.max(e);
+                let _ = cs;
+            }
+            Some(cs) => {
+                wall_f64 += cur_e - cs;
+                cur_s = Some(s);
+                cur_e = e;
+            }
+        }
+    }
+    if let Some(cs) = cur_s {
+        wall_f64 += cur_e - cs;
+    }
+    let wall_ms =
+        if intervals.is_empty() { cumulative_ms } else { (wall_f64.round().max(0.0) as u64).min(cumulative_ms) };
+    let saved_ms = cumulative_ms.saturating_sub(wall_ms);
+    let speedup = if wall_ms > 0 && cumulative_ms > wall_ms {
+        ((cumulative_ms as f64 / wall_ms as f64) * 10.0).round() / 10.0
+    } else if total > 0 {
+        1.0
+    } else {
+        0.0
+    };
+
+    // Per-subagent peak concurrency among overlapping subagents (and infer `background = true` if concurrent).
+    for &(idx_a, sa, ea) in &intervals {
+        let mut local_events: Vec<(f64, i32)> = Vec::new();
+        for &(_, sb, eb) in &intervals {
+            if sb < ea && eb > sa {
+                local_events.push((sb.max(sa), 1));
+                local_events.push((eb.min(ea), -1));
+            }
+        }
+        local_events.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        let mut cur = 0i32;
+        let mut peak = 1u32;
+        for (_, d) in local_events {
+            cur += d;
+            if cur > 0 {
+                peak = peak.max(cur as u32);
+            }
+        }
+        subagents[idx_a].parallel_group_size = peak;
+        if peak >= 2 {
+            subagents[idx_a].background = true;
+        }
+    }
+
+    let background = subagents.iter().filter(|s| in_scope(s) && s.background).count() as u32;
+    SubagentParallelismSummary {
+        total,
+        running,
+        background,
+        failed,
+        max_concurrent,
+        cumulative_ms,
+        wall_ms,
+        saved_ms,
+        speedup,
+        coordination_calls,
     }
 }
 
@@ -2258,14 +2608,23 @@ fn build_waterfall(
             .and_then(|t| t.started_ms)
             .or_else(|| calls.iter().filter_map(|c| c.started_ms).reduce(f64::min))
             .unwrap_or(0.0),
-        _ => turns
+        ObservabilityScope::Subagent { id } => subagents
+            .iter()
+            .find(|s| &s.id == id)
+            .and_then(|s| s.started_ms)
+            .or_else(|| calls.iter().filter_map(|c| c.started_ms).reduce(f64::min))
+            .unwrap_or(0.0),
+        ObservabilityScope::Session => turns
             .first()
             .and_then(|t| t.started_ms)
+            .or_else(|| subagents.iter().filter_map(|s| s.started_ms).reduce(f64::min))
             .or_else(|| calls.iter().filter_map(|c| c.started_ms).reduce(f64::min))
             .unwrap_or(0.0),
     };
 
-    let mut spans: Vec<TraceSpan> = Vec::new();
+    let subagent_depths: HashMap<&str, u32> = subagents.iter().map(|s| (s.id.as_str(), s.depth)).collect();
+    let mut top_spans: Vec<TraceSpan> = Vec::new();
+    let mut child_spans_by_sub: HashMap<String, Vec<TraceSpan>> = HashMap::new();
     let mut running_offset = 0u64;
 
     // Emit model thinking / orchestration span for each scoped turn that has model time.
@@ -2280,7 +2639,7 @@ fn build_waterfall(
         }
         if t.model_ms > 0 {
             let off = t.started_ms.map(|s| (s - base_ms).max(0.0).round() as u64).unwrap_or(running_offset);
-            spans.push(TraceSpan {
+            top_spans.push(TraceSpan {
                 id: format!("turn:{}:model", t.turn_index),
                 label: format!("Turn {} · Model", t.turn_index),
                 kind: TraceSpanKind::Model,
@@ -2300,6 +2659,7 @@ fn build_waterfall(
         }
     }
 
+    // Collect tool/MCP/skill/memory spans; tools belonging to a subagent attach under their subagent lane.
     for call in calls {
         let offset_ms = call.started_ms.map(|s| (s - base_ms).max(0.0).round() as u64).unwrap_or(running_offset);
         let dur = call.duration_ms.max(1);
@@ -2310,7 +2670,7 @@ fn build_waterfall(
             TraceSpanKind::Memory
         } else if call.attribution.category == AgentToolCategory::Mcp {
             TraceSpanKind::Mcp
-        } else if call.subagent_id.is_some() {
+        } else if call.attribution.category == AgentToolCategory::Subagent {
             TraceSpanKind::Subagent
         } else {
             TraceSpanKind::Tool
@@ -2330,7 +2690,8 @@ fn build_waterfall(
             .clone()
             .or_else(|| call.attribution.skill_name.clone())
             .or_else(|| (!call.attribution.raw_name.is_empty()).then(|| call.attribution.raw_name.clone()));
-        spans.push(TraceSpan {
+        let depth = call.subagent_id.as_deref().map_or(0, |sid| subagent_depths.get(sid).copied().unwrap_or(0) + 1);
+        let span = TraceSpan {
             id: call.id.clone(),
             label,
             kind,
@@ -2341,53 +2702,140 @@ fn build_waterfall(
             status: call.status,
             entry_index: call.entry_index,
             subagent_id: call.subagent_id.clone(),
-            depth: u32::from(call.subagent_id.is_some()),
+            depth,
             error: call.error.clone(),
             mcp_server: call.attribution.mcp_server.clone(),
             tool_name: canonical_tool_name,
             plugin_name: call.attribution.plugin.as_ref().map(|p| p.name.clone()),
-        });
+        };
+        if let Some(sid) = &call.subagent_id {
+            child_spans_by_sub.entry(sid.clone()).or_default().push(span);
+        } else {
+            top_spans.push(span);
+        }
     }
 
-    // Add subagent envelope spans if none of their internal tools were emitted.
+    // Always emit a parent envelope span for every scoped subagent so overlapping parallel agents
+    // render as clear Gantt lanes, with their child tools and nested subagents grouped underneath.
+    let mut nested_subs_by_parent: HashMap<String, Vec<&SubagentUsageSummary>> = HashMap::new();
+    let mut root_subs: Vec<&SubagentUsageSummary> = Vec::new();
+    let scoped_sub_ids: BTreeSet<&str> = subagents
+        .iter()
+        .filter(|sub| match scope {
+            ObservabilityScope::Session => true,
+            ObservabilityScope::Turn { turn } => sub.turn_index == *turn,
+            ObservabilityScope::Subagent { id } => sub.id == *id || sub.parent_id.as_deref() == Some(id.as_str()),
+        })
+        .map(|s| s.id.as_str())
+        .collect();
+
     for sub in subagents {
-        if let ObservabilityScope::Turn { turn } = scope
-            && sub.turn_index != *turn
-        {
+        if !scoped_sub_ids.contains(sub.id.as_str()) {
             continue;
         }
-        if let ObservabilityScope::Subagent { id } = scope
-            && sub.id != *id
+        if let Some(pid) = &sub.parent_id
+            && scoped_sub_ids.contains(pid.as_str())
         {
-            continue;
-        }
-        if !spans.iter().any(|s| s.subagent_id.as_deref() == Some(sub.id.as_str())) {
-            spans.push(TraceSpan {
-                id: format!("subagent:{}", sub.id),
-                label: format!("Subagent: {}", sub.title),
-                kind: TraceSpanKind::Subagent,
-                turn_index: sub.turn_index,
-                offset_ms: running_offset,
-                duration_ms: sub.duration_ms.max(1),
-                wait_ms: 0,
-                status: match sub.status {
-                    AgentSubagentStatus::Failed | AgentSubagentStatus::Cancelled => AgentToolStatus::Failed,
-                    AgentSubagentStatus::Done => AgentToolStatus::Completed,
-                    AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput => AgentToolStatus::Running,
-                },
-                entry_index: None,
-                subagent_id: Some(sub.id.clone()),
-                depth: 1,
-                error: None,
-                mcp_server: None,
-                tool_name: None,
-                plugin_name: None,
-            });
+            nested_subs_by_parent.entry(pid.clone()).or_default().push(sub);
+        } else {
+            root_subs.push(sub);
         }
     }
 
-    spans.sort_by(|a, b| a.offset_ms.cmp(&b.offset_ms).then_with(|| a.depth.cmp(&b.depth)));
-    spans
+    let make_sub_span = |sub: &SubagentUsageSummary, fallback_off: u64| -> TraceSpan {
+        let off = sub.started_ms.map(|s| (s - base_ms).max(0.0).round() as u64).unwrap_or(fallback_off);
+        let suffix = if sub.parallel_group_size >= 2 {
+            format!(" ({}× parallel)", sub.parallel_group_size)
+        } else if sub.background {
+            " (bg)".into()
+        } else {
+            String::new()
+        };
+        TraceSpan {
+            id: format!("subagent:{}", sub.id),
+            label: format!("Subagent: {}{}", sub.title, suffix),
+            kind: TraceSpanKind::Subagent,
+            turn_index: sub.turn_index,
+            offset_ms: off,
+            duration_ms: sub.duration_ms.max(1),
+            wait_ms: 0,
+            status: match sub.status {
+                AgentSubagentStatus::Failed | AgentSubagentStatus::Cancelled => AgentToolStatus::Failed,
+                AgentSubagentStatus::Done => AgentToolStatus::Completed,
+                AgentSubagentStatus::Running | AgentSubagentStatus::NeedsInput => AgentToolStatus::Running,
+            },
+            entry_index: None,
+            subagent_id: Some(sub.id.clone()),
+            depth: sub.depth,
+            error: None,
+            mcp_server: None,
+            tool_name: sub.role.clone().or_else(|| Some("subagent".into())),
+            plugin_name: None,
+        }
+    };
+
+    for sub in &root_subs {
+        top_spans.push(make_sub_span(sub, running_offset));
+    }
+    top_spans.sort_by(|a, b| a.offset_ms.cmp(&b.offset_ms).then_with(|| a.depth.cmp(&b.depth)));
+
+    for list in child_spans_by_sub.values_mut() {
+        list.sort_by_key(|s| s.offset_ms);
+    }
+
+    // Flatten top-level spans, expanding each subagent envelope's direct tool spans and nested child lanes.
+    fn append_subagent_children(
+        sub_id: &str,
+        out: &mut Vec<TraceSpan>,
+        child_spans_by_sub: &mut HashMap<String, Vec<TraceSpan>>,
+        nested_subs_by_parent: &HashMap<String, Vec<&SubagentUsageSummary>>,
+        make_sub_span: &impl Fn(&SubagentUsageSummary, u64) -> TraceSpan,
+        fallback_off: u64,
+    ) {
+        let mut combined: Vec<(u64, bool, Option<String>, TraceSpan)> = Vec::new();
+        if let Some(tools) = child_spans_by_sub.remove(sub_id) {
+            for t in tools {
+                combined.push((t.offset_ms, false, None, t));
+            }
+        }
+        if let Some(children) = nested_subs_by_parent.get(sub_id) {
+            for &child in children {
+                let sp = make_sub_span(child, fallback_off);
+                combined.push((sp.offset_ms, true, Some(child.id.clone()), sp));
+            }
+        }
+        combined.sort_by_key(|item| item.0);
+        for (_, is_sub, child_id, sp) in combined {
+            let off = sp.offset_ms;
+            out.push(sp);
+            if is_sub && let Some(cid) = child_id {
+                append_subagent_children(&cid, out, child_spans_by_sub, nested_subs_by_parent, make_sub_span, off);
+            }
+        }
+    }
+
+    let mut ordered: Vec<TraceSpan> = Vec::with_capacity(top_spans.len() + calls.len());
+    for sp in top_spans {
+        let expand_id = sp.id.strip_prefix("subagent:").map(str::to_owned);
+        let off = sp.offset_ms;
+        ordered.push(sp);
+        if let Some(sid) = expand_id {
+            append_subagent_children(
+                &sid,
+                &mut ordered,
+                &mut child_spans_by_sub,
+                &nested_subs_by_parent,
+                &make_sub_span,
+                off,
+            );
+        }
+    }
+    // Any remaining child spans whose subagent had no card stay visible rather than dropped.
+    for (_, mut orphan_list) in child_spans_by_sub {
+        orphan_list.sort_by_key(|s| s.offset_ms);
+        ordered.extend(orphan_list);
+    }
+    ordered
 }
 
 // ─── Phase 3: Cross-Task Workspace Rollup & OTel Export ─────────────────────────
@@ -2479,6 +2927,25 @@ pub fn build_workspace_report_from_records(
         AgentPluginEcosystem::IdeWasm => 1,
         AgentPluginEcosystem::AgentBundle => 2,
     };
+
+    // Subagent role -> workspace rollup
+    struct SubRoleAgg {
+        runs: u32,
+        background_runs: u32,
+        failures: u32,
+        tool_calls: u32,
+        mcp_calls: u32,
+        total_ms: u64,
+    }
+    let mut sub_role_map: BTreeMap<String, SubRoleAgg> = BTreeMap::new();
+    let mut total_subagents = 0u32;
+    let mut tasks_with_subagents = 0u32;
+    let mut background_subagents = 0u32;
+    let mut failed_subagents = 0u32;
+    let mut peak_concurrent = 0u32;
+    let mut subagent_cumulative_ms = 0u64;
+    let mut subagent_wall_ms = 0u64;
+    let mut total_coordination_calls = 0u32;
 
     for rec in records {
         if let Some(cutoff) = cutoff_ms
@@ -2638,6 +3105,42 @@ pub fn build_workspace_report_from_records(
                 agg.total_ms += pl.total_ms;
             }
         }
+
+        if !rec.subagents.is_empty() {
+            tasks_with_subagents += 1;
+        }
+        peak_concurrent = peak_concurrent.max(rec.max_concurrent_subagents);
+        subagent_cumulative_ms = subagent_cumulative_ms.saturating_add(rec.subagent_cumulative_ms);
+        subagent_wall_ms = subagent_wall_ms.saturating_add(rec.subagent_wall_ms);
+        total_coordination_calls = total_coordination_calls.saturating_add(rec.coordination_calls);
+        for sub in &rec.subagents {
+            total_subagents += 1;
+            if sub.background {
+                background_subagents += 1;
+            }
+            if sub.failed {
+                failed_subagents += 1;
+            }
+            let role_key = if sub.role.trim().is_empty() { "subagent".into() } else { sub.role.clone() };
+            let entry = sub_role_map.entry(role_key).or_insert(SubRoleAgg {
+                runs: 0,
+                background_runs: 0,
+                failures: 0,
+                tool_calls: 0,
+                mcp_calls: 0,
+                total_ms: 0,
+            });
+            entry.runs += 1;
+            if sub.background {
+                entry.background_runs += 1;
+            }
+            if sub.failed {
+                entry.failures += 1;
+            }
+            entry.tool_calls = entry.tool_calls.saturating_add(sub.tool_calls);
+            entry.mcp_calls = entry.mcp_calls.saturating_add(sub.mcp_calls);
+            entry.total_ms = entry.total_ms.saturating_add(sub.duration_ms);
+        }
     }
 
     let min_sessions = filter.dead_weight_min_sessions.unwrap_or(3).max(1);
@@ -2725,6 +3228,37 @@ pub fn build_workspace_report_from_records(
         0.0
     };
 
+    let mut subagent_roles: Vec<WorkspaceSubagentRoleRow> = sub_role_map
+        .into_iter()
+        .map(|(role, agg)| {
+            let avg_duration_ms =
+                if agg.runs > 0 { (agg.total_ms / u64::from(agg.runs)).min(u64::from(u32::MAX)) as u32 } else { 0 };
+            WorkspaceSubagentRoleRow {
+                role,
+                runs: agg.runs,
+                background_runs: agg.background_runs,
+                failures: agg.failures,
+                tool_calls: agg.tool_calls,
+                mcp_calls: agg.mcp_calls,
+                avg_duration_ms,
+            }
+        })
+        .collect();
+    subagent_roles.sort_by(|a, b| b.runs.cmp(&a.runs).then_with(|| a.role.cmp(&b.role)));
+
+    let subagent_efficiency = WorkspaceSubagentEfficiency {
+        total_subagents,
+        tasks_with_subagents,
+        background_subagents,
+        failed_subagents,
+        peak_concurrent,
+        cumulative_ms: subagent_cumulative_ms,
+        wall_ms: subagent_wall_ms,
+        saved_ms: subagent_cumulative_ms.saturating_sub(subagent_wall_ms),
+        coordination_calls: total_coordination_calls,
+        roles: subagent_roles,
+    };
+
     WorkspaceObservabilityReport {
         range: filter.range,
         kind: filter.kind,
@@ -2743,6 +3277,7 @@ pub fn build_workspace_report_from_records(
         dead_weight,
         hotspots,
         plugins,
+        subagent_efficiency,
         otlp_configured,
     }
 }
@@ -2812,13 +3347,38 @@ pub fn export_otel_trace_json_with_cap(
         est_bytes += root_len;
         all_spans.push(root_span);
 
+        // Precompute deterministic OTel span IDs for subagent envelopes so child tools & nested
+        // subagents link to their real parent `invoke_agent` span (`parentSpanId`).
+        let subagent_span_ids: HashMap<&str, String> = report
+            .subagents
+            .iter()
+            .map(|s| (s.id.as_str(), stable_hex_id(&format!("{}:subagent:{}", report.task_id, s.id), 16)))
+            .collect();
+        let subagent_parent_map: HashMap<&str, Option<&str>> =
+            report.subagents.iter().map(|s| (s.id.as_str(), s.parent_id.as_deref())).collect();
+
         for (i, span) in report.waterfall.iter().enumerate() {
-            let span_id = stable_hex_id(&format!("{}:{}:{}", report.task_id, i, span.id), 16);
+            let envelope_sub_id = span.id.strip_prefix("subagent:");
+            let span_id = envelope_sub_id
+                .and_then(|sid| subagent_span_ids.get(sid).cloned())
+                .unwrap_or_else(|| stable_hex_id(&format!("{}:{}:{}", report.task_id, i, span.id), 16));
+            let parent_span_id = if let Some(sid) = envelope_sub_id {
+                subagent_parent_map
+                    .get(sid)
+                    .copied()
+                    .flatten()
+                    .and_then(|pid| subagent_span_ids.get(pid))
+                    .unwrap_or(&root_span_id)
+            } else if let Some(sid) = span.subagent_id.as_deref() {
+                subagent_span_ids.get(sid).unwrap_or(&root_span_id)
+            } else {
+                &root_span_id
+            };
             let start_ns = task_start_ns.saturating_add(span.offset_ms.saturating_mul(1_000_000));
             let end_ns = start_ns.saturating_add(span.duration_ms.saturating_mul(1_000_000));
             let (op, span_kind) = match span.kind {
                 TraceSpanKind::Model => ("chat", SPAN_KIND_INTERNAL),
-                TraceSpanKind::Subagent => ("invoke_agent", SPAN_KIND_INTERNAL),
+                TraceSpanKind::Subagent if envelope_sub_id.is_some() => ("invoke_agent", SPAN_KIND_INTERNAL),
                 _ => ("execute_tool", SPAN_KIND_CLIENT),
             };
             let canonical_tool = span.tool_name.as_deref().unwrap_or("tool");
@@ -2830,6 +3390,11 @@ pub fn export_otel_trace_json_with_cap(
             if op == "execute_tool" {
                 attrs.push(otel_str("gen_ai.tool.name", canonical_tool));
                 attrs.push(otel_str("gen_ai.tool.call.id", &span.id));
+            } else if op == "invoke_agent"
+                && let Some(sid) = envelope_sub_id
+            {
+                attrs.push(otel_str("gen_ai.agent.id", sid));
+                attrs.push(otel_str("gen_ai.agent.name", canonical_tool));
             }
             if let Some(server) = &span.mcp_server {
                 attrs.push(otel_str("openidea.mcp.server", server));
@@ -2840,14 +3405,14 @@ pub fn export_otel_trace_json_with_cap(
             let span_name = match op {
                 "execute_tool" => format!("{op} {canonical_tool}"),
                 "chat" => format!("chat turn.{}", span.turn_index),
-                _ => "invoke_agent subagent".into(),
+                _ => format!("invoke_agent {canonical_tool}"),
             };
             // Never leak raw tool stderr/output (which may contain credentials) into OTLP status.message.
             let status_message = if span.status == AgentToolStatus::Failed { "tool execution failed" } else { "" };
             let child_span = json!({
                 "traceId": trace_id,
                 "spanId": span_id,
-                "parentSpanId": root_span_id,
+                "parentSpanId": parent_span_id,
                 "name": span_name,
                 "kind": span_kind,
                 "startTimeUnixNano": start_ns.to_string(),
@@ -3527,6 +4092,8 @@ mod tests {
                     started_ms: 3_100.0,
                     ended_ms: Some(4_100.0),
                     cancellable: false,
+                    role: Some("explore".into()),
+                    background: Some(false),
                 },
             ],
             subagents: vec![(
@@ -3659,6 +4226,8 @@ mod tests {
                     started_ms: 1_500.0,
                     ended_ms: Some(4_000.0),
                     cancellable: false,
+                    role: Some("general-purpose".into()),
+                    background: Some(false),
                 },
                 // Turn 2 starts later.
                 AgentEntry::User {
@@ -3690,6 +4259,8 @@ mod tests {
                         started_ms: 2_000.0,
                         ended_ms: Some(3_000.0),
                         cancellable: false,
+                        role: Some("explore".into()),
+                        background: Some(false),
                     }],
                 ),
                 (
@@ -3899,5 +4470,197 @@ mod tests {
         assert!(!otel_json.contains("LEAKED_KEY_12345"), "raw error line leaked into OTel export");
         assert!(otel_json.contains("execute_tool shell"));
         assert!(otel_json.contains("tool execution failed"));
+    }
+
+    #[test]
+    fn computes_parallel_subagent_speedup_gantt_lanes_otel_hierarchy_and_workspace_efficiency() {
+        let catalog = sample_catalog();
+        // Two overlapping parallel background subagents:
+        // - rework-pr-9685: [1000..7000] (6s)
+        // - fix-slack-snippets: [2000..6000] (4s)
+        // Cumulative = 10s, Union wall = 6s, Saved = 4s, Peak concurrent = 2, Speedup = 1.7x.
+        let snap = TaskObservabilitySnapshot {
+            task: sample_task("t_par", "copilot"),
+            entries: vec![
+                AgentEntry::User {
+                    text: "Run both workstreams in parallel".into(),
+                    attachments: Vec::new(),
+                    images: Vec::new(),
+                    sent_ms: Some(0.0),
+                    done_ms: Some(8_000.0),
+                    steered: false,
+                    recovery: None,
+                    retry_attempt: None,
+                    turn_tokens: None,
+                },
+                AgentEntry::Subagent {
+                    id: "sub_pr".into(),
+                    title: Some("rework-pr-9685".into()),
+                    description: Some("Rework PR #9685".into()),
+                    status: AgentSubagentStatus::Done,
+                    error: None,
+                    prompt: None,
+                    reply: None,
+                    tools: 1,
+                    activity: None,
+                    started_ms: 1_000.0,
+                    ended_ms: Some(7_000.0),
+                    cancellable: false,
+                    role: Some("general-purpose".into()),
+                    background: Some(true),
+                },
+                AgentEntry::Subagent {
+                    id: "sub_slack".into(),
+                    title: Some("fix-slack-snippets".into()),
+                    description: Some("Diagnose Snippets filter".into()),
+                    status: AgentSubagentStatus::Done,
+                    error: None,
+                    prompt: None,
+                    reply: None,
+                    tools: 1,
+                    activity: None,
+                    started_ms: 2_000.0,
+                    ended_ms: Some(6_000.0),
+                    cancellable: false,
+                    role: Some("explore".into()),
+                    background: Some(true),
+                },
+                AgentEntry::Tool {
+                    id: "coord_1".into(),
+                    title: "Message agent fix-slack-snippets".into(),
+                    kind: "think".into(),
+                    status: AgentToolStatus::Completed,
+                    locations: Vec::new(),
+                    images: Vec::new(),
+                    output: None,
+                    diffs: Vec::new(),
+                    started_ms: Some(3_000.0),
+                    ended_ms: Some(3_100.0),
+                    command: None,
+                    description: None,
+                    attribution: Some(Box::new(AgentToolAttribution {
+                        raw_name: "write_agent".into(),
+                        category: AgentToolCategory::Subagent,
+                        confidence: AttributionConfidence::Observed,
+                        ..Default::default()
+                    })),
+                },
+            ],
+            subagents: vec![
+                (
+                    "sub_pr".into(),
+                    None,
+                    vec![AgentEntry::Tool {
+                        id: "pr_tool_1".into(),
+                        title: "github: get_pr_diff".into(),
+                        kind: "other".into(),
+                        status: AgentToolStatus::Completed,
+                        locations: Vec::new(),
+                        images: Vec::new(),
+                        output: None,
+                        diffs: Vec::new(),
+                        started_ms: Some(1_500.0),
+                        ended_ms: Some(2_500.0),
+                        command: None,
+                        description: None,
+                        attribution: Some(Box::new(AgentToolAttribution {
+                            raw_name: "mcp__github__get_pr_diff".into(),
+                            category: AgentToolCategory::Mcp,
+                            mcp_server: Some("github".into()),
+                            mcp_tool: Some("get_pr_diff".into()),
+                            confidence: AttributionConfidence::Observed,
+                            ..Default::default()
+                        })),
+                    }],
+                ),
+                (
+                    "sub_slack".into(),
+                    None,
+                    vec![AgentEntry::Tool {
+                        id: "slack_tool_1".into(),
+                        title: "Read filters.ts".into(),
+                        kind: "read".into(),
+                        status: AgentToolStatus::Completed,
+                        locations: Vec::new(),
+                        images: Vec::new(),
+                        output: None,
+                        diffs: Vec::new(),
+                        started_ms: Some(2_500.0),
+                        ended_ms: Some(3_000.0),
+                        command: None,
+                        description: None,
+                        attribution: Some(Box::new(AgentToolAttribution {
+                            raw_name: "view".into(),
+                            category: AgentToolCategory::Builtin,
+                            confidence: AttributionConfidence::Observed,
+                            ..Default::default()
+                        })),
+                    }],
+                ),
+            ],
+            ide_mcp_invocations: Vec::new(),
+            startup_memory_ids: None,
+        };
+
+        let report = build_session_report(&snap, &catalog, ObservabilityScope::Session);
+        assert_eq!(report.subagent_parallelism.total, 2);
+        assert_eq!(report.subagent_parallelism.background, 2);
+        assert_eq!(report.subagent_parallelism.max_concurrent, 2);
+        assert_eq!(report.subagent_parallelism.cumulative_ms, 10_000);
+        assert_eq!(report.subagent_parallelism.wall_ms, 6_000);
+        assert_eq!(report.subagent_parallelism.saved_ms, 4_000);
+        assert_eq!(report.subagent_parallelism.speedup, 1.7);
+        assert_eq!(report.subagent_parallelism.coordination_calls, 1);
+        assert!(report.subagents.iter().all(|s| s.parallel_group_size == 2));
+
+        // Both subagent envelopes MUST appear in waterfall alongside their nested child tools at depth=1.
+        let env_pr = report.waterfall.iter().position(|s| s.id == "subagent:sub_pr").expect("sub_pr envelope");
+        let child_pr = report.waterfall.iter().position(|s| s.id == "pr_tool_1").expect("pr child tool");
+        assert_eq!(child_pr, env_pr + 1, "child tool must follow its parent subagent envelope");
+        assert_eq!(report.waterfall[env_pr].depth, 0);
+        assert_eq!(report.waterfall[child_pr].depth, 1);
+
+        // OTel export wires child tool's `parentSpanId` to its parent subagent's `invoke_agent` span ID.
+        let (otel_json, _, _) = export_otel_trace_json(std::slice::from_ref(&report));
+        let parsed: Value = serde_json::from_str(&otel_json).unwrap();
+        let spans = parsed.pointer("/resourceSpans/0/scopeSpans/0/spans").unwrap().as_array().unwrap();
+        let pr_env_span = spans
+            .iter()
+            .find(|s| {
+                s["attributes"].as_array().is_some_and(|a| {
+                    a.iter().any(|k| k["key"] == "gen_ai.agent.id" && k["value"]["stringValue"] == "sub_pr")
+                })
+            })
+            .expect("sub_pr invoke_agent span");
+        let pr_tool_span = spans
+            .iter()
+            .find(|s| {
+                s["attributes"].as_array().is_some_and(|a| {
+                    a.iter().any(|k| k["key"] == "gen_ai.tool.call.id" && k["value"]["stringValue"] == "pr_tool_1")
+                })
+            })
+            .expect("pr_tool_1 span");
+        assert_eq!(pr_tool_span["parentSpanId"], pr_env_span["spanId"]);
+
+        // Workspace rollup + index round-trip preserves Subagent Efficiency & per-role stats.
+        let ws = build_workspace_report(
+            std::slice::from_ref(&snap),
+            &catalog,
+            &WorkspaceObservabilityFilter {
+                range: WorkspaceTimeRange::All,
+                kind: WorkspaceTaskKindFilter::All,
+                dead_weight_min_sessions: Some(3),
+            },
+            1_020_000.0,
+            false,
+        );
+        assert_eq!(ws.subagent_efficiency.total_subagents, 2);
+        assert_eq!(ws.subagent_efficiency.tasks_with_subagents, 1);
+        assert_eq!(ws.subagent_efficiency.background_subagents, 2);
+        assert_eq!(ws.subagent_efficiency.peak_concurrent, 2);
+        assert_eq!(ws.subagent_efficiency.saved_ms, 4_000);
+        assert_eq!(ws.subagent_efficiency.coordination_calls, 1);
+        assert_eq!(ws.subagent_efficiency.roles.len(), 2);
+        assert!(ws.subagent_efficiency.roles.iter().any(|r| r.role == "general-purpose" && r.mcp_calls == 1));
     }
 }

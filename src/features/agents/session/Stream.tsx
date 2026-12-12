@@ -1227,7 +1227,7 @@ export function Stream({
   return (
     <OpenFolds.Provider value={openFolds}>
       <KeepFoldHeader.Provider value={keepFoldHeader}>
-        <div className={styles.streamArea}>
+        <div className={styles.streamArea} data-has-turn-rail={userTurns.length >= 3 || undefined}>
           {findOpen && <FindBar streamRef={ref} focus={findFocus} onClose={onCloseFind} />}
           <div
             ref={ref}

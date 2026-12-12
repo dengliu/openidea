@@ -4066,7 +4066,11 @@ activity: string | null; startedMs: number | null;
 /**  When it last stopped working; `None` while it works. */
 endedMs: number | null; 
 /**  Whether it can be stopped on its own. */
-cancellable: boolean } | 
+cancellable: boolean; 
+/**  Subagent role/type (e.g. `general-purpose`, `explore`, `code-review`) when reported. */
+role?: string | null; 
+/**  Whether the subagent was launched in background mode (running concurrently with the parent). */
+background?: boolean | null } | 
 /**  A message between sessions in a subagent's conversation: its task (`incoming`) or its report. */
 { type: "message"; incoming: boolean; text: string } | { type: "permission"; id: number; title: string; 
 /**
@@ -18520,7 +18524,8 @@ export type SessionObservabilityReport_Deserialize = {
 	scope: ObservabilityScope,
 	kpis: SessionObservabilityKpis_Deserialize,
 	turns: TurnUsageSummary_Deserialize[],
-	subagents: SubagentUsageSummary[],
+	subagents: SubagentUsageSummary_Deserialize[],
+	subagentParallelism: SubagentParallelismSummary,
 	mcpServers: McpServerUsage_Deserialize[],
 	builtinTools: ToolUsageRow_Deserialize[],
 	skills: SkillUsageRow_Deserialize[],
@@ -18539,7 +18544,8 @@ export type SessionObservabilityReport_Serialize = {
 	scope: ObservabilityScope,
 	kpis: SessionObservabilityKpis_Serialize,
 	turns: TurnUsageSummary_Serialize[],
-	subagents: SubagentUsageSummary[],
+	subagents: SubagentUsageSummary_Serialize[],
+	subagentParallelism: SubagentParallelismSummary,
 	mcpServers: McpServerUsage_Serialize[],
 	builtinTools: ToolUsageRow_Serialize[],
 	skills: SkillUsageRow_Serialize[],
@@ -19530,15 +19536,69 @@ export type StubLink = {
 	target: Range,
 };
 
-/**  Subagent summary in the scope selector. */
-export type SubagentUsageSummary = {
+/**  Parallelism and coordination summary across scoped subagents. */
+export type SubagentParallelismSummary = {
+	total: number,
+	running: number,
+	background: number,
+	failed: number,
+	maxConcurrent: number,
+	cumulativeMs: number,
+	wallMs: number,
+	savedMs: number,
+	speedup: number | null,
+	coordinationCalls: number,
+};
+
+/**  Subagent summary for the Level 1 scope selector, Subagents facet, and Gantt waterfall. */
+export type SubagentUsageSummary = SubagentUsageSummary_Serialize | SubagentUsageSummary_Deserialize;
+
+/**  Subagent summary for the Level 1 scope selector, Subagents facet, and Gantt waterfall. */
+export type SubagentUsageSummary_Deserialize = {
 	id: string,
+	parentId?: string | null,
 	title: string,
+	description?: string | null,
+	role?: string | null,
+	background: boolean,
 	status: AgentSubagentStatus,
 	toolCalls: number,
+	mcpCalls: number,
+	builtinCalls: number,
+	skillUses: number,
+	memoryOps: number,
 	failures: number,
+	startedMs?: number | null,
+	endedMs?: number | null,
 	durationMs: number,
 	turnIndex: number,
+	depth: number,
+	/**  Peak concurrent subagents overlapping with this subagent (`1` = solo, `>= 2` = parallel). */
+	parallelGroupSize: number,
+};
+
+/**  Subagent summary for the Level 1 scope selector, Subagents facet, and Gantt waterfall. */
+export type SubagentUsageSummary_Serialize = {
+	id: string,
+	parentId?: string | null,
+	title: string,
+	description?: string | null,
+	role?: string | null,
+	background: boolean,
+	status: AgentSubagentStatus,
+	toolCalls: number,
+	mcpCalls: number,
+	builtinCalls: number,
+	skillUses: number,
+	memoryOps: number,
+	failures: number,
+	startedMs?: number | null,
+	endedMs?: number | null,
+	durationMs: number,
+	turnIndex: number,
+	depth: number,
+	/**  Peak concurrent subagents overlapping with this subagent (`1` = solo, `>= 2` = parallel). */
+	parallelGroupSize: number,
 };
 
 export type SubmoduleRollbackSource = "head" | "index";
@@ -21485,6 +21545,7 @@ export type WorkspaceObservabilityReport_Deserialize = {
 	deadWeight: DeadWeightAsset_Deserialize[],
 	hotspots: ToolHotspot_Deserialize[],
 	plugins: WorkspacePluginImpact[],
+	subagentEfficiency: WorkspaceSubagentEfficiency,
 	otlpConfigured: boolean,
 };
 
@@ -21506,6 +21567,7 @@ export type WorkspaceObservabilityReport_Serialize = {
 	deadWeight: DeadWeightAsset_Serialize[],
 	hotspots: ToolHotspot_Serialize[],
 	plugins: WorkspacePluginImpact[],
+	subagentEfficiency: WorkspaceSubagentEfficiency,
 	otlpConfigured: boolean,
 };
 
@@ -21519,6 +21581,31 @@ export type WorkspacePluginImpact = {
 	errors: number,
 	avgLatencyMs: number,
 	activitySharePct: number | null,
+};
+
+/**  Cross-task parallel subagent efficiency summary for the Level 2 Workspace tab. */
+export type WorkspaceSubagentEfficiency = {
+	totalSubagents: number,
+	tasksWithSubagents: number,
+	backgroundSubagents: number,
+	failedSubagents: number,
+	peakConcurrent: number,
+	cumulativeMs: number,
+	wallMs: number,
+	savedMs: number,
+	coordinationCalls: number,
+	roles: WorkspaceSubagentRoleRow[],
+};
+
+/**  Per-role subagent rollup in the Level 2 Workspace Agent Observability tab. */
+export type WorkspaceSubagentRoleRow = {
+	role: string,
+	runs: number,
+	backgroundRuns: number,
+	failures: number,
+	toolCalls: number,
+	mcpCalls: number,
+	avgDurationMs: number,
 };
 
 export type WorkspaceSymbol = {

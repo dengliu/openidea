@@ -1396,8 +1396,18 @@ impl CodexShim {
         t.parent = Some(parent.to_owned());
         t.cwd = t.cwd.take().or(cwd);
         if !known {
-            let mut announce = json!({ "sessionUpdate": "subagent_update", "sessionId": child,
-                "state": { "state": "running" }, "capabilities": { "cancel": {} } });
+            let mut openidea_meta = serde_json::Map::new();
+            openidea_meta.insert("background".into(), json!(true));
+            if let Some(role) = name.filter(|s| !s.is_empty()) {
+                openidea_meta.insert("role".into(), json!(role));
+            }
+            let mut announce = json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": child,
+                "state": { "state": "running" },
+                "capabilities": { "cancel": {} },
+                "_meta": { "openidea": openidea_meta },
+            });
             if let Some(name) = name {
                 announce["title"] = json!(name);
             }
